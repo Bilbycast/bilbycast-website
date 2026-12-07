@@ -272,7 +272,7 @@ The gateway supports two upgrade paths.
 
 1. **Admin → Managed Nodes**, click **Upgrade…** on the gateway's row.
 2. Pick a `(version, channel)` and click **Stage upgrade**.
-3. The gateway fetches the signed `manifest.json` + `manifest.sig.bundle`, verifies the Sigstore signature against its compiled-in allowlist, downloads the matching arch-specific tarball, verifies SHA-256, atomically swaps `/opt/bilbycast/appear-x-gateway/current` → `versions/<new>/`, drains for 5 seconds, and exits for systemd respawn. A boot watchdog auto-rolls back if the new binary fails the health probe within 90s.
+3. The gateway fetches the signed `manifest.json` + `manifest.sig.bundle`, verifies the Sigstore signature against its compiled-in allowlist, downloads the tarball for its own arch, verifies SHA-256, runs the new binary once with `--help` and refuses the upgrade unless it exits 0 (`upgrade_preflight_failed`; a gateway built on an SDK after 0.11.0, which also installs only its own build), atomically swaps `/opt/bilbycast/appear-x-gateway/current` → `versions/<new>/`, drains for 5 seconds, and exits for systemd respawn. A boot watchdog auto-rolls back if the new binary fails the health probe within 90s.
 
 Full runbook: [Remote Upgrade](/manager/remote-upgrade/).
 

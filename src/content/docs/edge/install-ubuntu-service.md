@@ -478,7 +478,7 @@ Once the edge has registered with the manager and shows up in `/admin/nodes`, ev
 
 1. Go to **Managed Nodes**, click **Upgrade…** on the row.
 2. Pick a `(version, channel)` and click **Stage upgrade**.
-3. The edge fetches the Sigstore-signed manifest, verifies it against its compiled-in allowlist, downloads the tarball, atomically swaps a `current` symlink, and respawns under systemd. A boot watchdog automatically rolls back if the new binary fails to come up healthy.
+3. The edge fetches the Sigstore-signed manifest, verifies it against its compiled-in allowlist, downloads the tarball for its own build, runs the new binary once with `--help` and refuses the upgrade unless it exits 0 (`upgrade_preflight_failed`; edges after v0.118.0, which also install only their own build), atomically swaps a `current` symlink, and respawns under systemd. A boot watchdog automatically rolls back if the new binary fails to come up healthy.
 
 :::caution[Your unit must say `Restart=always`]
 The edge completes a staged upgrade by draining flows and exiting with status **0**, then relying on systemd to respawn it through the `current` symlink. systemd does not restart an `on-failure` service that exits 0 — so a node running a hand-written unit with `Restart=on-failure` stages the upgrade, exits cleanly, and never comes back until somebody starts it by hand. Earlier revisions of this page carried `Restart=on-failure`; if you copied it, fix it now:

@@ -469,7 +469,7 @@ Every field inside a policy is optional, and a per-stream entry layers **on top
 of** the resolved node default rather than replacing it — so an override naming
 only `retention_secs` still inherits the byte bound and the segment floor. That
 is what makes a long window on one feed possible without taxing the whole node.
-Three behaviours to plan around:
+Four behaviours to plan around:
 
 - `origin_stream_policies` **replaces the whole override set** on each push, so
   an empty object clears every override. A merge would leave an ended session's

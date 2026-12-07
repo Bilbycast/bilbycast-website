@@ -24,7 +24,7 @@ The manager never chooses bytes. It names a `(version, channel)` pair; everythin
 7. **Drain and exit.** Emit `upgrade_staged`, wait 5 seconds for in-flight packets, `exit(0)`. systemd respawns through the `current` symlink.
 8. **Prove it works.** The new binary's boot watchdog counts boots on the staged version and rolls back to `previous` once that count passes `max_boot_attempts`.
 
-Steps 4 and 5 are new after v0.118.0 ([bilbycast-edge#216](https://github.com/Bilbycast/bilbycast-edge/issues/216)). Up to v0.118.0 a node installed whatever `target_arch` / `variant` the command named, and ran nothing before switching: a build the host could not load never started, and the boot watchdog that should have rolled it back runs inside that build, so the node stayed down until its `current` symlink was repointed by hand (see [Manual rollback](#manual-rollback)). The protection applies from the first upgrade made **by** a node running a later release.
+Step 5, and step 4's own-build-only rule, are new after v0.118.0 ([bilbycast-edge#216](https://github.com/Bilbycast/bilbycast-edge/issues/216)). Up to v0.118.0 a node installed whatever `target_arch` / `variant` the command named, and ran nothing before switching: a build the host could not load never started, and the boot watchdog that should have rolled it back runs inside that build, so the node stayed down until its `current` symlink was repointed by hand (see [Manual rollback](#manual-rollback)). The protection applies from the first upgrade made **by** a node running a later release.
 
 ## Turning it on
 
@@ -117,7 +117,7 @@ Check 15 catches a build the kernel will not execute (another CPU's binary, or a
 
 Check 5 is worth reading twice: `upgrade_version_too_old` is the code for *every* version-window rejection, including "you asked for the version already running" and "that crosses a major boundary". The human-readable message in the ack says which.
 
-Check 8's codes are chosen by the binary doing the verifying — the one already running, not the one being installed — so they hold from the first upgrade **after** a node is on a release later than v0.117.0. An edge on v0.117.0 or earlier reports a trust root that did not load, and every Rekor failure, as `upgrade_signature_invalid` with the bare message `Sigstore Fulcio + Rekor verification failed`, and never reports `upgrade_rekor_invalid`; it raises `upgrade_identity_not_allowed` as described here. Later releases put the whole cause in the ack's message.
+Check 9's codes are chosen by the binary doing the verifying — the one already running, not the one being installed — so they hold from the first upgrade **after** a node is on a release later than v0.117.0. An edge on v0.117.0 or earlier reports a trust root that did not load, and every Rekor failure, as `upgrade_signature_invalid` with the bare message `Sigstore Fulcio + Rekor verification failed`, and never reports `upgrade_rekor_invalid`; it raises `upgrade_identity_not_allowed` as described here. Later releases put the whole cause in the ack's message.
 
 Network fetches make up to three attempts on 5xx, 429 and 408, backing off 250 ms and then 500 ms between them. Any other status fails immediately.
 

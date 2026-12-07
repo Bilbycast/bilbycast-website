@@ -109,6 +109,14 @@ The table below is the codec and media subset — an edge advertises considerabl
 
 The `resource_budget.hw_encoders` and `resource_budget.hw_encoder_chroma` blocks on the same payload carry the per-backend runtime answer and the per-(codec, chroma, bit-depth) matrix, one boolean per cell — that pair, not the capability strings above, is the source of truth the manager UI reads when it grays out an encoder this host cannot open, or 4:2:2 chroma against NVENC.
 
+## Forced keyframes
+
+An input switch on a transcoded path, a WebRTC viewer's keyframe request (PLI / FIR) and CMAF's GOP tiling ask the encoder for an immediate keyframe. libx264, libx265, NVENC, QSV and VAAPI code it as an IDR. NVENC, QSV and libx265 do so only in an edge after v0.118.0 ([ffmpeg-video-rs#7](https://github.com/Bilbycast/bilbycast-ffmpeg-video-rs/issues/7)), which opens them with their forced-IDR option set and libx265 closed-GOP. Before that, NVENC coded a forced intra picture and QSV a non-IDR I frame, neither flagged a keyframe, so a receiver resynced on the encoder's next natural IDR, up to a GOP later; libx265 coded a non-IDR I picture or a CRA, and its natural keyframes after the first were CRAs too.
+
+The closed GOP changes every libx265 encode, not only forced keyframes: each keyframe is now an IDR rather than a CRA, so a decoder joining at any keyframe has no leading pictures that reference what came before it.
+
+The Rockchip MPP encoders (`h264_rkmpp` / `hevc_rkmpp`) do **not** honour the request: FFmpeg's `rkmppenc` has no input-side forced-IDR path. On RKMPP an input switch, or a viewer's PLI, resyncs on the encoder's next GOP IDR. Keep `gop_size` short on a switched RKMPP flow.
+
 ## What `*_auto` activates on each host class
 
 Static support is one thing; what your host actually opens at runtime is another. Common combinations:

@@ -3,7 +3,7 @@ title: Remote Upgrade (Edge Side)
 description: How an edge node verifies, stages and rolls back a manager-scheduled binary upgrade — the Sigstore trust chain, the `upgrades` config block, the on-disk layout, and the boot watchdog.
 ---
 
-An edge node can be upgraded from the manager over the WebSocket link it already holds: no SSH, no per-box shell script. The node fetches a Sigstore-signed release manifest, verifies it against an identity allowlist compiled into its own binary, downloads the tarball named by that manifest, atomically swaps a symlink, and exits for systemd to respawn. If the new binary crash-loops, a boot watchdog inside it counts the restarts and puts the symlink back.
+An edge node can be upgraded from the manager over the WebSocket link it already holds: no SSH, no per-box shell script. The node fetches a Sigstore-signed release manifest, verifies it against an identity allowlist compiled into its own binary, downloads the tarball for its own build, runs the new binary once to check that it starts on this host, atomically swaps a symlink, and exits for systemd to respawn. If the new binary crash-loops, a boot watchdog inside it counts the restarts and puts the symlink back.
 
 :::caution[Edges up to and including v0.114.0 cannot be upgraded from the manager]
 v0.105.0 to v0.114.0 compared the deprecated `.1.5` extension (`Bilbycast/bilbycast-edge`) with the allowlist's `https://github.com/Bilbycast/bilbycast-edge`, so every genuine release was refused with `upgrade_identity_not_allowed`; older edges failed earlier, with `upgrade_signature_invalid`. Both failed closed — nothing unverified was installed — but the fix is in the new binary, so move each such edge to the first release after v0.114.0 **once** with the [manual upgrade](/edge/getting-started/#manual-upgrade) (`install-edge.sh --upgrade-installer`, then restart the service). Manager-driven upgrades work from then on.
@@ -13,15 +13,18 @@ This page is the **node** side — what it verifies, what it writes to disk, wha
 
 ## The shape of it
 
-The manager never chooses bytes. It names a `(version, channel)` pair; everything else — the URL, the hash, whether to install at all — is decided on the node from data the node itself verified.
+The manager never chooses bytes. It names a `(version, channel)` pair; everything else — the URL, the hash, which build, whether to install at all — is decided on the node from data the node itself verified.
 
 1. **Policy gate.** The node checks the request against its own `upgrades` block before touching the network.
 2. **Deterministic URL.** The release base URL is built from the version alone: `https://github.com/Bilbycast/bilbycast-edge/releases/download/v<version>`. The manager cannot influence it.
 3. **Verify the manifest.** `manifest.json` + `manifest.sig.bundle` are fetched and the Sigstore keyless signature is checked — Sigstore's trust root loaded through its TUF repository, then the Fulcio certificate chain, the Rekor transparency-log entry, and the workflow identity against the compiled-in `ALLOWED_SIGNERS` allowlist.
-4. **Download by verified hash.** The tarball for this host's `(arch, variant)` is streamed and SHA-256'd against the digest inside the *verified* manifest.
-5. **Stage atomically.** Extract to `versions/<v>.partial/`, `rename(2)` to `versions/<v>/`, rotate `current` → `previous`, `rename(2)` a new `current` symlink into place.
-6. **Drain and exit.** Emit `upgrade_staged`, wait 5 seconds for in-flight packets, `exit(0)`. systemd respawns through the `current` symlink.
-7. **Prove it works.** The new binary's boot watchdog counts boots on the staged version and rolls back to `previous` once that count passes `max_boot_attempts`.
+4. **Download by verified hash.** The tarball for this node's own `(arch, variant)` — the only build it will install — is streamed and SHA-256'd against the digest inside the *verified* manifest.
+5. **Check that it starts.** Extract to `versions/<v>.partial/` and run the new binary once as `bilbycast-edge --help`. Unless it exits 0 within 30 s the upgrade is refused (`upgrade_preflight_failed`), the staging directory is removed and the node runs on, so a build this host cannot load is never switched to.
+6. **Stage atomically.** `rename(2)` to `versions/<v>/`, rotate `current` → `previous`, `rename(2)` a new `current` symlink into place.
+7. **Drain and exit.** Emit `upgrade_staged`, wait 5 seconds for in-flight packets, `exit(0)`. systemd respawns through the `current` symlink.
+8. **Prove it works.** The new binary's boot watchdog counts boots on the staged version and rolls back to `previous` once that count passes `max_boot_attempts`.
+
+Steps 4 and 5 are new after v0.118.0 ([bilbycast-edge#216](https://github.com/Bilbycast/bilbycast-edge/issues/216)). Up to v0.118.0 a node installed whatever `target_arch` / `variant` the command named, and ran nothing before switching: a build the host could not load never started, and the boot watchdog that should have rolled it back runs inside that build, so the node stayed down until its `current` symlink was repointed by hand (see [Manual rollback](#manual-rollback)). The protection applies from the first upgrade made **by** a node running a later release.
 
 ## Turning it on
 
@@ -87,7 +90,7 @@ Staging is the one operation where the edge reaches out to hosts other than its 
 
 ## What the node checks, in order
 
-Everything below happens before a single byte of the new binary is written to disk. Each row names the `command_ack.error_code` the manager receives when that check fails.
+Checks 1–13 happen before a single byte of the new binary is written to disk, and nothing is installed unless check 15 passes. Each row names the `command_ack.error_code` the manager receives when that check fails.
 
 | # | Check | `error_code` on failure |
 |---|---|---|
@@ -96,14 +99,21 @@ Everything below happens before a single byte of the new binary is written to di
 | 3 | Requested channel is in `allowed_channels` | `upgrade_channel_not_allowed` |
 | 4 | Requested version parses as semver | `upgrade_version_invalid` |
 | 5 | Version window: `≥ min_version`, not the version already running, same major, no further back than `rollback_grace` minors | `upgrade_version_too_old` |
-| 6 | Constructed URL passes the exact-match host allowlist | `upgrade_url_invalid` |
-| 7 | Manifest + bundle fetch (1 MiB cap each, 30 s timeout, 3 attempts) | `upgrade_network_error` |
-| 8 | Sigstore verification — see [the trust chain](#the-trust-chain) | `upgrade_network_error` (Sigstore's trust root did not load), `upgrade_signature_invalid`, `upgrade_identity_not_allowed`, `upgrade_rekor_invalid` |
-| 9 | Manifest cross-check: `version`, `channel`, `device_type == "edge"`, non-empty artefacts, well-formed URLs and 64-hex digests | `upgrade_manifest_invalid` |
-| 10 | `manifest.sequence > state.last_sequence` (replay defence) | `upgrade_sequence_too_old` |
-| 11 | An artefact exists for this host's `(arch, variant)` | `upgrade_arch_mismatch` |
-| 12 | Streamed SHA-256 equals the digest in the verified manifest (512 MiB cap, 600 s timeout) | `upgrade_checksum_mismatch` |
-| 13 | Extraction + atomic swap | `upgrade_extract_failed`, `upgrade_disk_full` |
+| 6 | A `target_arch` or `variant` on the command, if any, names this node's own build | `upgrade_arch_mismatch`, `upgrade_variant_mismatch` |
+| 7 | Constructed URL passes the exact-match host allowlist | `upgrade_url_invalid` |
+| 8 | Manifest + bundle fetch (1 MiB cap each, 30 s timeout, 3 attempts) | `upgrade_network_error` |
+| 9 | Sigstore verification — see [the trust chain](#the-trust-chain) | `upgrade_network_error` (Sigstore's trust root did not load), `upgrade_signature_invalid`, `upgrade_identity_not_allowed`, `upgrade_rekor_invalid` |
+| 10 | Manifest cross-check: `version`, `channel`, `device_type == "edge"`, non-empty artefacts, well-formed URLs and 64-hex digests | `upgrade_manifest_invalid` |
+| 11 | `manifest.sequence > state.last_sequence` (replay defence) | `upgrade_sequence_too_old` |
+| 12 | An artefact exists for this host's `(arch, variant)` | `upgrade_arch_mismatch` |
+| 13 | Streamed SHA-256 equals the digest in the verified manifest (512 MiB cap, 600 s timeout) | `upgrade_checksum_mismatch` |
+| 14 | Extraction | `upgrade_extract_failed`, `upgrade_disk_full` |
+| 15 | Preflight: the extracted binary, run once as `bilbycast-edge --help`, exits 0 within 30 s | `upgrade_preflight_failed` |
+| 16 | Atomic swap | `upgrade_extract_failed`, `upgrade_disk_full` |
+
+Check 6 is new after v0.118.0. The manager no longer sends either field (it refuses both, `400 upgrade_override_unsupported`), so only an older manager or another client of the WebSocket protocol can trip it; a field naming the node's own arch or variant changes nothing. Up to v0.118.0 an arch override was installed with a code-less Warning and a variant override as given, and nothing produced `upgrade_variant_mismatch`.
+
+Check 15 catches a build the kernel will not execute (another CPU's binary, or a missing program interpreter — the dynamic loader of another arch or C library), one the dynamic loader refuses (a missing shared library such as `librockchip_mpp.so.1`, or a `GLIBC_x.y` this host's glibc lacks), one that exits with any other status or a signal, and one that hangs. The ack's message says which and quotes the first 512 characters of the binary's stderr, which is where the loader names what it is missing. Nothing is installed: the staging directory is removed, `current` is untouched and the node runs on. A check that could not be made at all (its stderr file not created, the child not waited on) is not blamed on the binary: it fails as `upgrade_disk_full` on a full disk, else `upgrade_extract_failed`.
 
 Check 5 is worth reading twice: `upgrade_version_too_old` is the code for *every* version-window rejection, including "you asked for the version already running" and "that crosses a major boundary". The human-readable message in the ack says which.
 
@@ -215,7 +225,11 @@ The node reports what it is, and looks for an exact `(arch, variant)` row.
 
 Three artefacts are published per release: `(x86_64-linux, full)`, `(aarch64-linux, full)` and `(aarch64-linux, rockchip)`. There is **no `default` artefact**, so a node running a binary you built yourself with plain `cargo build --release` reports `variant: default`, finds no matching row, and fails with `upgrade_arch_mismatch`. That is the intended outcome — self-built nodes are upgraded the way they were installed.
 
-The manager may override both with the optional `target_arch` / `variant` fields on the command. A `target_arch` that disagrees with the host raises a Warning event before staging continues.
+Nothing overrides the pick. A node installs only the build it runs: a `target_arch` or `variant` on the command that names another one is refused before anything is fetched (`upgrade_arch_mismatch` / `upgrade_variant_mismatch`), and the manager no longer sends either. So one group rollout upgrades x86_64 and aarch64 nodes, generic and Rockchip, alike.
+
+:::caution[Edges up to v0.118.0 installed an override as given]
+An edge up to v0.118.0 installed the arch and variant the command named — the arch with a code-less Warning, the variant as given — and ran nothing before switching to it. The `rockchip` build on a generic aarch64 host (it needs `librockchip_mpp` and `librga`), the `full` build on a Rockchip board without `libva`, or another arch's build never started, and the node stayed down: the boot watchdog that would have rolled it back runs inside the binary that does not start ([bilbycast-edge#216](https://github.com/Bilbycast/bilbycast-edge/issues/216)). The manager now refuses an override on both upgrade routes (`400 upgrade_override_unsupported`), which protects those edges too. A node already stranded this way needs its `current` symlink repointed by hand — see [Manual rollback](#manual-rollback).
+:::
 
 ## On disk
 
@@ -238,10 +252,11 @@ The systemd unit's `ExecStart` is `/opt/bilbycast/edge/current/bilbycast-edge`, 
 Staging is built entirely on `rename(2)` on one filesystem, so power loss leaves the node either fully upgraded, fully on the old version, or holding a `versions/<v>.partial/` directory that is unambiguously not the live target:
 
 1. Extract into `versions/<v>.partial/`. Tar entries with absolute paths or `..` segments are refused, and every unpack target is checked to stay under the extraction root.
-2. Find `bilbycast-edge` at the root or one level down, `chmod 0755` it, hoist it to the top of the partial directory, fsync.
-3. `rename(2)` the partial directory onto `versions/<v>/`.
-4. Rotate the existing `current` target onto `previous`, symlink `current.tmp`, `rename(2)` it onto `current`, fsync the install root.
-5. Sweep: `*.partial` orphans always go; of the remaining version directories the newest three by mtime are kept alongside the live one.
+2. Find `bilbycast-edge` at the root or one level down, `chmod 0755` it, and hoist it to the top of the partial directory.
+3. Run it once as `bilbycast-edge --help` — stdin and stdout `/dev/null`, stderr to a file in the partial directory — and go on only if it exits 0 within 30 s (`upgrade_preflight_failed` otherwise, the partial directory removed). Then fsync.
+4. `rename(2)` the partial directory onto `versions/<v>/`.
+5. Rotate the existing `current` target onto `previous`, symlink `current.tmp`, `rename(2)` it onto `current`, fsync the install root.
+6. Sweep: `*.partial` orphans always go; of the remaining version directories the newest three by mtime are kept alongside the live one.
 
 `state.json` is written last, under an advisory `flock(2)`, via tempfile + fsync + rename:
 
@@ -261,7 +276,9 @@ Staging is built entirely on `rename(2)` on one filesystem, so power loss leaves
 
 ## The boot watchdog
 
-The watchdog runs inside the **new** binary, before flow initialisation, and is a no-op when `upgrades` is absent or `enabled` is false. A missing `state.json` (a node that has never been upgraded) or an unreadable one continues the boot normally.
+The watchdog runs inside the **new** binary, once it has parsed its command line and loaded its config and before flow initialisation, and is a no-op when `upgrades` is absent or `enabled` is false. A missing `state.json` (a node that has never been upgraded) or an unreadable one continues the boot normally.
+
+Being code in the new binary, it rolls back only a binary that runs that far. One the kernel or the dynamic loader refuses never reaches it, and neither does one that exits before its config is loaded; such a binary loops under systemd without a rollback. The first case is what the preflight is for (step 5 of [the shape of it](#the-shape-of-it)): a node after v0.118.0 does not switch to a binary that cannot answer `--help`.
 
 | `status` | What the watchdog does |
 |---|---|
@@ -298,7 +315,7 @@ curl -sS -X POST https://manager.example.com/api/v1/nodes/edge-syd-01/upgrade \
   -d '{"version": "0.109.0", "channel": "stable"}'
 ```
 
-`channel` defaults to `stable` if you omit it (the manager accepts `stable`, `nightly` or `beta`, and caps the version string at 32 characters); `target_arch` and `variant` are optional overrides. The manager forwards `upgrade_binary` over the node's WebSocket and hands the node's own `command_ack` payload back under `data`, unchanged, so a successful staging run comes back as:
+`channel` defaults to `stable` if you omit it (the manager accepts `stable`, `nightly` or `beta`, and caps the version string at 32 characters). There is no arch or variant to give: the node picks its own build. The manager forwards `upgrade_binary` over the node's WebSocket and hands the node's own `command_ack` payload back under `data`, unchanged, so a successful staging run comes back as:
 
 ```json
 {
@@ -315,7 +332,7 @@ curl -sS -X POST https://manager.example.com/api/v1/nodes/edge-syd-01/upgrade \
 }
 ```
 
-A node-side rejection comes back as HTTP 422 with `{ "error": "…", "error_code": "…" }`, carrying one of the codes from the table above. The manager screens the request first and answers HTTP 400 — same body shape — for a `version` longer than 32 characters or carrying anything outside `[A-Za-z0-9.+_-]` (`upgrade_version_invalid`) or a `channel` that is not `stable` / `nightly` / `beta` (`upgrade_channel_not_allowed`), and — when you give them — a `target_arch` or `variant` that is not lowercase letters, digits, `_` and `-` (1–64 and 1–32 characters: `upgrade_arch_invalid`, `upgrade_variant_invalid`). The node acknowledges only once it has downloaded, verified and staged the release, which outlasts the manager's 10-second acknowledgement budget on most links, so a request that times out is reported as in-flight (HTTP 200, `status: "requested"`) rather than failed — watch the events, not the HTTP status. This route and the group rollout are the only ways to send `upgrade_binary`: the generic `POST /api/v1/nodes/{id}/command` refuses it with `400 use_upgrade_route`.
+A node-side rejection comes back as HTTP 422 with `{ "error": "…", "error_code": "…" }`, carrying one of the codes from the table above. The manager screens the request first and answers HTTP 400 — same body shape — for a `version` longer than 32 characters or carrying anything outside `[A-Za-z0-9.+_-]` (`upgrade_version_invalid`) or a `channel` that is not `stable` / `nightly` / `beta` (`upgrade_channel_not_allowed`), and for a body naming `target_arch` or `variant` (non-null), whatever the value (`upgrade_override_unsupported`; manager releases up to v0.93.0 forwarded both, checked only for shape as `upgrade_arch_invalid` / `upgrade_variant_invalid`). The node acknowledges only once it has downloaded, verified and staged the release, which outlasts the manager's 10-second acknowledgement budget on most links, so a request that times out is reported as in-flight (HTTP 200, `status: "requested"`) rather than failed — watch the events, not the HTTP status. A refusal after the download usually arrives once the manager has stopped waiting, as a late ack it only logs; of those, `upgrade_preflight_failed` is raised as an event as well, which is what marks the node's upgrade failed in the manager and pauses a group rollout. This route and the group rollout are the only ways to send `upgrade_binary`: the generic `POST /api/v1/nodes/{id}/command` refuses it with `400 use_upgrade_route`.
 
 The events that follow, on the node's Events page:
 
@@ -324,10 +341,11 @@ The events that follow, on the node's Events page:
 | `upgrade_started` | info | Policy gate passed, staging begins |
 | `upgrade_downloaded` | info | Manifest verified and tarball SHA-256 matched (carries `size_bytes`) |
 | `upgrade_staged` | info | Symlink swapped; node is draining for respawn |
+| `upgrade_preflight_failed` | warning | The new binary did not start on this host, so it was not installed and the node stays on its version. The message quotes the loader; carries `from_version`, `to_version`, `channel`, `arch`, `variant` |
 | `upgrade_completed` | info | Promoted to `stable` (carries `healthy_seconds`) |
 | `upgrade_rolled_back` | critical | Watchdog reverted to the previous version |
 
-Those five, plus `upgrade_staged_manual` and the code-less Warning raised when an explicit `target_arch` disagrees with the host, are the only `upgrade`-category rows that reach the event feed. Every other `upgrade_*` string is a `command_ack.error_code` on a failed command — alarm on the ack, not on an events filter. Full list: [Events & Alarms](/edge/events-and-alarms/#remote-upgrade-upgrade).
+Those six, plus `upgrade_staged_manual`, are the only `upgrade`-category rows that reach the event feed. `upgrade_preflight_failed` is the one staging failure that is an event as well as an ack code, raised by edges after v0.118.0; every other `upgrade_*` string is a `command_ack.error_code` on a failed command — alarm on the ack, not on an events filter. The code-less Warning `Manager requested cross-arch install: …` that edges up to v0.118.0 raised as they installed another arch's build is gone: such a command is refused (`upgrade_arch_mismatch`). Full list: [Events & Alarms](/edge/events-and-alarms/#remote-upgrade-upgrade).
 
 On the box:
 
@@ -351,7 +369,7 @@ To refuse upgrades, use `enabled: false`. To recover a node left on `manual_only
 
 ## Manual rollback
 
-If a build boots and authenticates cleanly but misbehaves in a way the watchdog cannot see — the flows are wrong, not the process — roll back by hand:
+If a build boots and authenticates cleanly but misbehaves in a way the watchdog cannot see — the flows are wrong, not the process — roll back by hand. The same steps recover a node that an edge up to v0.118.0 switched to a build it cannot start (another arch's or variant's, installed because the command named it): there `journalctl` shows the loader's error on every start, and the watchdog never runs.
 
 ```bash
 sudo systemctl stop bilbycast-edge
@@ -399,7 +417,9 @@ Installing cosign, and the same recipe against `releases/latest`, are covered in
 | Symptom | Where to look |
 |---|---|
 | Upgrade button present, command fails `upgrade_disabled` | The node has no `upgrades` block, or `enabled` is false, or it was turned on in config but the node has not restarted since. |
-| `upgrade_arch_mismatch` | The node's `(arch, variant)` has no row in the manifest — usually a self-built binary reporting `variant: default`. Check the variant rules above. |
+| `upgrade_arch_mismatch` | The node's `(arch, variant)` has no row in the manifest — usually a self-built binary reporting `variant: default`. Check the variant rules above. Or the command named a `target_arch` other than the node's own, which only a manager up to v0.93.0 or another WebSocket client sends; the message says which. |
+| `upgrade_variant_mismatch` | The command named a `variant` other than the node's own. Send the upgrade without one: the node picks its own build. |
+| `upgrade_preflight_failed` | The new binary did not start on this host, and nothing was installed. The message quotes the loader: a missing shared library, a `GLIBC_x.y` this host's glibc lacks, or a binary the kernel will not execute. Usually seen on the Events page rather than as the request's answer, since it comes after the download. Fix the host (install the library, or move to a release built for it); the node keeps running its version meanwhile. |
 | `upgrade_sequence_too_old` | The target release is not newer than the last one installed on this node. Check `.last_sequence` in `state.json`. |
 | `upgrade_network_error` on the manifest fetch | Egress to `github.com` blocked, or blocked at the CDN redirect. See [Egress the node needs](#egress-the-node-needs). |
 | `upgrade_network_error` naming the Sigstore trust root | `tuf-repo-cdn.sigstore.dev` unreachable (or what it served did not verify), so the Fulcio / Rekor keys could not be loaded. Offline, the message can read `root metadata is expired` rather than name a failed fetch: the TUF root embedded in the binary has expired, and a live node walks Sigstore's signed root chain forward from it. Verification is fail-closed: an unreachable trust root is a rejection, not a bypass. An edge on v0.117.0 or earlier reports the same fault as `upgrade_signature_invalid` with the message `Sigstore Fulcio + Rekor verification failed`. |

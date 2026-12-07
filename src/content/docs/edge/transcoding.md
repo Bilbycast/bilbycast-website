@@ -257,7 +257,7 @@ Encode cost is charged against the node's resource budget — hardware backends 
 
 - **Frame rate is declared, never converted.** No path resamples; a pinned rate that disagrees with the source mistunes rate control, the default GOP and the SPS VUI, and logs `video_encode_fps_mismatch` once per encoder run. Output PES PTS still carry the source clock, so this is not a proportional lipsync drift.
 - **HLS has no `video_encode`.** Use `cmaf` for segmented egress with a re-encode.
-- **No keyframe alignment to the source.** The encoder emits IDRs on its own GOP cadence — except on a multi-input flow, where switching to an input that has ingress `video_encode` forces an IDR on the first frame after the take, so switch latency at the receiver stays at one to two frames instead of up to a GOP.
+- **No keyframe alignment to the source.** The encoder emits IDRs on its own GOP cadence — except on a multi-input flow, where switching to an input that has ingress `video_encode` forces an IDR on the first frame after the take, so switch latency at the receiver stays at one to two frames instead of up to a GOP. libx264, libx265, NVENC, QSV and VAAPI honour that request; NVENC, QSV and libx265 only in an edge after v0.118.0, which also opens libx265 closed-GOP so every x265 keyframe is an IDR, not a CRA. The Rockchip MPP encoders ignore it and resync on their next GOP IDR. See [Forced keyframes](/edge/codec-matrix/#forced-keyframes).
 - **B-frames are off by default everywhere and unavailable on RTMP.**
 - **Scaling covers 4:2:0 and 4:2:2 at 8 and 10-bit.** A 4:4:4 target has no scaler destination format, so a resize request logs a warning and the encoder crops instead of scaling.
 - **ST 2110-22 (JPEG XS)** transcoding is deferred pending a JPEG XS wrapper crate.

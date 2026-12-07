@@ -54,6 +54,8 @@ Events are emitted on state transitions, not periodically. For example, an SRT d
 
 For protocols with automatic reconnection loops (RTSP, SRT caller), disconnect events fire **once per connection cycle** — if the remote is unreachable and retries continue, subsequent retry failures are silent until a connection succeeds and then drops again.
 
+An RTSP input whose sessions play but deliver no media — each ended by its receive watchdog — raises one Warning `rtsp_no_media` for the whole episode and one Info `rtsp_media_restored` when a session delivers a frame again, rather than a connected / disconnected pair per attempt. A bonded SRT caller output that can open no member raises `srt_bond_connect_failed` at its 5th failed attempt, then at most once every 10 minutes while the failures last (see SRT Output below).
+
 ### Buffering
 
 Events are queued in a **bounded** in-memory channel of 4096 slots (`EVENT_CHANNEL_CAPACITY`), drained only while a manager session is up. When the edge is not connected to the manager (e.g., during reconnection), events accumulate up to that cap and are delivered once the connection is re-established.
@@ -184,11 +186,12 @@ The `flow` category additionally carries the [PES-splice family](#pes-splice-flo
 | warning | SRT output '{id}' 2022-7 leg {n} stale connection detected | A **listener** leg of a SMPTE 2022-7 output judges each caller it attaches by the ACKs to its own first datagrams: none within 3 s of the first it sent, and the leg is dropped and re-accepted at once, with neither the leg-lost Warning nor `disconnected`, while the other leg carries on. A queued connection libsrt has already given up is closed on accept with no event. Details `{ mode, leg, other_leg }`. Up to and including v0.116.0 a leg sent into such a caller until the peer idle timeout |
 | critical | SRT output '{id}' connection failed: {error} | Caller can't reach remote, or bind fails |
 
-Two SRT events carry a structured `details.error_code`:
+Three SRT output events carry a structured `details.error_code`:
 
 | Severity | `details.error_code` | Trigger | Details payload |
 |---|---|---|---|
 | critical | `srt_output_peer_unreachable` | Caller mode: consecutive connect failures crossed the threshold (then every 20th attempt, ~10 min apart, so a long outage leaves a trail without flooding the feed). The output keeps retrying. On a SMPTE 2022-7 output each caller (or rendezvous) leg raises its own — message `SRT output '{id}' 2022-7 leg {n} cannot reach its peer — {n} consecutive connection attempts failed, still retrying`, counted afresh on every acquisition of the leg — a **Warning** while the other leg is attached and Critical otherwise; leg 1's count drives the output's `connect_failed` state only while leg 2 is not attached. Up to and including v0.116.0 a 2022-7 output's legs raised none, and the single-leg message carried a run of 26 spaces after its dash: update a Routine or saved filter that matched the old text exactly. | `{ error_code, output_id, remote_addr, attempts, error }`; on a 2022-7 leg also `leg`, `mode`, `other_leg` (`carrying` / `down`) |
+| critical | `srt_bond_connect_failed` | A caller output with a `bonding` block cannot open any member, so its group connect fails: every member's `local_addr` one this host does not have (or a fixed source port already in use), or every `interface_binding` NIC gone since the output started. Message `SRT bonded output '{id}' cannot open any bonding member — {n} consecutive connection attempts failed, still retrying`. Fires at the 5th consecutive failed attempt (about 4 s in), then at most once every 10 minutes while the failures last, and afresh at the threshold of every later connect; the output reads `connect_failed` from the 5th attempt until a connect succeeds. A peer that does not answer is not this event — the members open, the group connects and then fails whole (`SRT bonded output '{id}' disconnected`). Up to v0.118.0 such an output raised nothing, logged each failure and read `waiting`. | `{ error_code, output_id, mode: "caller-bonded", bonding_mode, attempts, error, members: [{ index, addr, source }] }` — `error` names each source (*could not open or bind a socket on source … — is each address assigned to this host?*, or *no bonding member could be prepared: …*) |
 | critical | `srt_strict_binding_unsupported` | `interface_binding.strict: true` was requested on an SRT **or RIST** surface (input, output, or a bonding endpoint; on a RIST one the event's category is `rist`) — a Phase 1 limitation. Start is aborted. Use `strict: false` (loose source-IP binding), or pin the interface via a UDP-based protocol. The offending surface is named in the message text, not in the details — the payload carries nothing but the code. | `{ error_code }` |
 
 #### SRT socket-group bonding members
@@ -201,7 +204,7 @@ Native libsrt bonding (the `bonding` block on an SRT input or output — not the
 | info | `srt_bond_member_restored` | Every configured member (caller) or the session's peak member count (listener) is live again after `srt_bond_member_down`. | `{ error_code, configured, connected }` |
 | warning | `srt_bond_source_not_applied` | A caller member's configured source cannot be applied, so it connects unbound: a `local_addr` of the other address family than the peer, or an `interface_binding` NIC with no usable IPv4 address (or only IPv4 against an IPv6 peer). Once per member for the life of the input or output. | `{ error_code, index, addr, local_addr, interface, reason }` |
 
-A bond whose members open but never complete a handshake — every member pinned to a source the kernel routes out of the wrong interface, say — connects and then fails whole after the connect timeout, over and over, so neither `SRT input connection failed` nor `srt_bond_member_down` fires. On a caller group the whole-group disconnect Warning carries `members: [{ index, addr, source, was_live, last_error }]` instead. A bond that cannot open **any** member (every `local_addr` one this host does not have, or every NIC missing) raises `SRT input connection failed` on an input; a bonded caller **output** has no connect-failure event and only logs it.
+A bond whose members open but never complete a handshake — every member pinned to a source the kernel routes out of the wrong interface, say — connects and then fails whole after the connect timeout, over and over, so neither `SRT input connection failed` nor `srt_bond_member_down` fires. On a caller group the whole-group disconnect Warning carries `members: [{ index, addr, source, was_live, last_error }]` instead. A bond that cannot open **any** member (every `local_addr` one this host does not have, or every NIC missing) raises `SRT input connection failed` on an input and `srt_bond_connect_failed` on a bonded caller **output**, each with the members' sources; up to v0.118.0 the output had no connect-failure event and only logged it.
 
 **Source**: `src/engine/input_srt.rs`, `src/engine/output_srt.rs`, `src/srt/bond_supervisor.rs`
 
@@ -259,15 +262,17 @@ An RTMP **output**'s events carry a structured `details.error_code` and name the
 
 | Severity | Message | Trigger |
 |----------|---------|---------|
-| info | RTSP connected to {url} | RTSP DESCRIBE/SETUP/PLAY succeeded |
+| info | RTSP connected to {url} | RTSP DESCRIBE/SETUP/PLAY succeeded — except inside a no-media episode (`rtsp_no_media` below) |
 | warning | RTSP input disconnected: {error}. Reconnecting in {n}s | Stream lost after a successful connection |
 
-The disconnect event fires **once per connection cycle** — if the RTSP server is unreachable and the edge retries repeatedly, only the first failure emits an event. A new "connected" event followed by a new "disconnected" event will fire when the connection is established and then lost again.
+The disconnect event fires **once per connection cycle** — if the RTSP server is unreachable and the edge retries repeatedly, only the first failure emits an event. A new "connected" event followed by a new "disconnected" event will fire when the connection is established and then lost again. A session the receive watchdog ends is the exception: it raises `rtsp_no_media` in place of the disconnect event, once per episode, and the next session to deliver a frame raises `rtsp_media_restored` in place of its connected event.
 
-Three RTSP events carry a structured `details.error_code`. Each is raised once per start, flow- and input-scoped:
+Five RTSP events carry a structured `details.error_code`, all flow- and input-scoped. The first two are raised once per no-media episode, the other three once per start:
 
 | Severity | `details.error_code` | Trigger | Details payload |
 |---|---|---|---|
+| warning | `rtsp_no_media` | The receive watchdog ended a session that plays: no video or audio frame within the input's `timeout_secs` of PLAY, or of the session's last frame. Only a frame counts; RTCP sender reports do not. Typical causes: RTP that never arrives (`transport: "udp"` through NAT or a firewall), RTP whose payload type differs from the SDP's `rtpmap` with no `ssrc` in the SETUP reply (the RTSP client drops it), or a camera that stops sending and keeps the session open. Opens a *no-media episode*: the sessions after it raise no `RTSP connected` and no disconnect event until one delivers a frame, so such a camera is reported once, not every `timeout_secs` + `reconnect_delay_secs`. The input keeps retrying, and the flow's health shows `no_data`. New after v0.118.0, which had no receive watchdog: such a session showed `RTSP connected` and sat silent. | `{ error_code, url, transport, timeout_secs, reconnect_delay_secs, media_received }` — `media_received` says whether the session had delivered a frame before it went silent |
+| info | `rtsp_media_restored` | The first video or audio frame of a session after `rtsp_no_media` (`media from {url} resumed after {s}s without video or audio`). Closes the episode and stands in for that session's `RTSP connected`, so its loss raises `RTSP input disconnected` as usual. | `{ error_code, url, silent_secs }` |
 | critical | `rtsps_unsupported` | The input started with an `rtsps://` URL; the RTSP client speaks no TLS. It does not retry until its configuration changes or the flow restarts. | `{ error_code, url }` |
 | critical | `rtsp_url_unparseable` | The same, for a URL the URL parser cannot read. Only a whole config can hold either: an edit naming the input is refused, and the config that brought it raises the `config` Warning of the same code. | `{ error_code, url }` |
 | warning | `rtsp_userinfo_misread` | `rtsp_url` has a `:` between its `://` and its last `@`, and the parser reads no username or password there: `rtsp://admin:1234#5@cam/live` is read as host `admin`, port 1234. The input connects to what the parser reads, without credentials from the URL. If that text holds a password, percent-encode its `#`, `/`, `?` or `@`, or use `username` and `password`. | `{ error_code, url }` |
@@ -776,7 +781,7 @@ Read-only Starlink dish telemetry events for an interface that egresses over a S
 
 ### Remote Upgrade (`upgrade`)
 
-Lifecycle events for the `upgrade_binary` command. Manager UI gates the per-node "Upgrade" button on the `"upgrade"` capability bit. Seven events reach the feed. The six below each carry `details.error_code`; the seventh, a Warning with no code, is described after the second table:
+Lifecycle events for the `upgrade_binary` command. Manager UI gates the per-node "Upgrade" button on the `"upgrade"` capability bit. Seven events reach the feed, each carrying `details.error_code`:
 
 | Severity | Error code | Trigger |
 |----------|------------|---------|
@@ -784,10 +789,11 @@ Lifecycle events for the `upgrade_binary` command. Manager UI gates the per-node
 | info | `upgrade_downloaded` | Manifest verified, tarball downloaded, SHA-256 matched. |
 | info | `upgrade_staged` | Tarball extracted, symlink swapped; edge about to drain + exit for systemd respawn. |
 | info | `upgrade_staged_manual` | `manual_only` is set: the release was verified and downloaded, and the node stops before extracting it and fails the command with the same code. The event's message says the swap awaits `SIGUSR1`, but nothing handles that signal — see [`manual_only` is not a staging mode](/edge/upgrade/#manual_only-is-not-a-staging-mode). |
+| warning | `upgrade_preflight_failed` | The new binary, run once as `bilbycast-edge --help` before `current` moved, did not exit 0 within 30 s, so it was not installed and the node stays on its version. The message quotes the loader. Carries `from_version`, `to_version`, `channel`, `arch`, `variant`. The one staging failure raised as an event as well as on the ack: it comes after the download, when the manager has normally stopped waiting for the ack (10 s), and the event is what marks the node's upgrade failed there. Edges after v0.118.0. |
 | info | `upgrade_completed` | New binary booted, authenticated, healthy for the boot health window — status flipped to `stable`. |
 | critical | `upgrade_rolled_back` | Boot watchdog reverted to `previous` after failed boots, or the new binary failed to authenticate in time. |
 
-Every other upgrade code is a `command_ack.error_code` returned on the failed `upgrade_binary` command. **None of them is emitted as an event**, at any severity, so an alarm rule or events-page filter keyed on one never matches — build the alarm on the ack:
+Every other upgrade code is a `command_ack.error_code` returned on the failed `upgrade_binary` command. **None of them but `upgrade_preflight_failed` is emitted as an event**, at any severity, so an alarm rule or events-page filter keyed on another never matches — build the alarm on the ack. The ones after the download (`upgrade_checksum_mismatch`, `upgrade_extract_failed`, `upgrade_disk_full`, a tarball `upgrade_network_error`) usually reach only the manager's log, since it stops waiting for the ack after 10 s:
 
 | Error code | Trigger |
 |------------|---------|
@@ -795,7 +801,10 @@ Every other upgrade code is a `command_ack.error_code` returned on the failed `u
 | `upgrade_signature_invalid` | The Sigstore bundle did not parse, its certificate does not chain to a trusted Fulcio CA, or the manifest signature does not verify under the certificate's key. |
 | `upgrade_identity_not_allowed` | Bundle signed but the cert identity does not match the compiled-in `ALLOWED_SIGNERS` allowlist. |
 | `upgrade_rekor_invalid` | The bundle's Rekor entry is missing, was logged outside the certificate's validity window, does not bind this manifest and certificate, or carries a Signed Entry Timestamp that no trusted Rekor key verifies. The entry is checked offline; no inclusion proof is involved. |
-| `upgrade_url_invalid` / `upgrade_checksum_mismatch` / `upgrade_arch_mismatch` | Download / verification guard failures. |
+| `upgrade_url_invalid` / `upgrade_checksum_mismatch` | Download / verification guard failures. |
+| `upgrade_arch_mismatch` | The command named a `target_arch` other than this node's own (refused before anything is fetched), or the manifest has no artefact for this node's `(arch, variant)`. |
+| `upgrade_variant_mismatch` | The command named a `variant` other than this node's own; refused before anything is fetched. Nothing produced this code up to v0.118.0, which installed the variant as given. |
+| `upgrade_preflight_failed` | Also an event (above): the new binary did not start on this host — the kernel would not execute it, the loader refused it (a missing shared library, too old a glibc), it exited non-zero or was killed, or it hung. Nothing installed. A preflight that could not be run at all is `upgrade_disk_full` / `upgrade_extract_failed` instead. |
 | `upgrade_disabled` / `upgrade_channel_not_allowed` / `upgrade_version_too_old` / `upgrade_sequence_too_old` | Policy rejections. |
 | `upgrade_version_invalid` | The requested version string could not be parsed. |
 | `upgrade_in_progress` | The single-flight guard rejected a second stage while one was already running. |
@@ -804,9 +813,7 @@ Every other upgrade code is a `command_ack.error_code` returned on the failed `u
 
 The Sigstore codes are chosen by the binary doing the verifying, which is the one already running. They read as above from the first upgrade made **from** a release later than v0.117.0. An edge on v0.117.0 or earlier reports a trust root that did not load, and every Rekor failure, as `upgrade_signature_invalid` with the message `Sigstore Fulcio + Rekor verification failed`, and never reports `upgrade_rekor_invalid`. See [Remote Upgrade (Edge Side)](/edge/upgrade/#the-trust-chain).
 
-One further Warning rides this category with **no error code at all**, so it appears in the feed but matches no filter built from the table above: when the manager names a `target_arch` that disagrees with the host, `UpgradeCoordinator::stage` emits `Manager requested cross-arch install: arch=…, host=…` and then carries on to the artefact lookup, which is where `upgrade_arch_mismatch` is decided. Seeing it does not by itself mean the upgrade failed.
-
-`error_codes` also declares `upgrade_variant_mismatch`, but nothing constructs it — it has no emitter, so do not alarm on it.
+Up to v0.118.0 a code-less Warning rode this category as well — `Manager requested cross-arch install: arch=…, host=…` — raised as the node went on to install another arch's build because the command named it. That build never started, and the node stayed down on it ([bilbycast-edge#216](https://github.com/Bilbycast/bilbycast-edge/issues/216)). Such a command is now refused with `upgrade_arch_mismatch`, and the Warning is gone. The manager no longer sends `target_arch` or `variant` at all.
 
 **Source**: `src/upgrade/`. Full reference: [Remote Upgrade](/manager/remote-upgrade/).
 
@@ -940,10 +947,10 @@ The edge declares 36 event-category constants; the full authoritative catalogue 
 |----------|-------------|
 | `flow` | Flow lifecycle (start/stop/fail, output add/remove, input/output CRUD, PID bus / Flow Assembly, media-player, A/V quality + source-clock discontinuities, transcode PCR + clock rewriter, transcode source found / not found, PES splice, MXL, multiviewer compositor) |
 | `bandwidth` | Per-flow bandwidth monitoring (alarm, block, recovery) |
-| `srt` | SRT input and output connection state, including each SMPTE 2022-7 leg attaching, slow to connect, a stale accept on a listener leg or a caller leg that cannot reach its peer (inputs and outputs), an input re-settling its payload format, and native SRT bonding members |
+| `srt` | SRT input and output connection state, including each SMPTE 2022-7 leg attaching, slow to connect, a stale accept on a listener leg or a caller leg that cannot reach its peer (inputs and outputs), an input re-settling its payload format, a bonded caller output that can open no member, and native SRT bonding members |
 | `redundancy` | SMPTE 2022-7 dual-leg status, including an RTP input's buffered-merger leg health and a 2022-7 SRT output's lost leg |
 | `rtmp` | RTMP publisher connections, and an RTMP output's connection lifecycle, `codec_needs_encode`, `audio_codec_unpublishable` and `aac_channel_layout_missing` |
-| `rtsp` | RTSP input state, and URLs it cannot play or may misread |
+| `rtsp` | RTSP input state, a session that plays but delivers no media and its media returning, and URLs it cannot play or may misread |
 | `hls` | HLS output failures |
 | `cmaf` | CMAF / CMAF-LL output lifecycle and manifest / segment upload failures, `codec_needs_encode`, `audio_codec_unpublishable`, `aac_channel_layout_missing` and `aac_config_changed`, and clip-export failures |
 | `rtp` | RTP input listening (a failed bind is `port_conflict` / `bind_failed`) |
@@ -991,6 +998,6 @@ The edge declares 36 event-category constants; the full authoritative catalogue 
 
 | Severity | Typical events |
 |----------|----------------|
-| critical | Service-impacting: flow/tunnel failures, manager auth rejection, both redundant legs lost, bandwidth block, audio/video encoder build & restart-cap failures, PID-bus bring-up errors, RTP/UDP/RIST bind failures, bond media-plane offline, SDI encode failure, upgrade rollback (an upgrade refused for its signature is an ack code, not an event) |
-| warning | Degradation: disconnects, stale connections, upload failures, reconnects, bandwidth exceeded, encoder restart / per-segment HLS remux failure, PID-bus stream_type mismatch, master-clock PLL fallback, bond path dead / degraded, SDI signal lost, cellular/starlink degradation, NMOS heartbeat lost |
+| critical | Service-impacting: flow/tunnel failures, manager auth rejection, both redundant legs lost, bandwidth block, audio/video encoder build & restart-cap failures, PID-bus bring-up errors, RTP/UDP/RIST bind failures, bond media-plane offline, a bonded SRT caller output that can open no member, SDI encode failure, upgrade rollback (an upgrade refused for its signature is an ack code, not an event) |
+| warning | Degradation: disconnects, stale connections, upload failures, reconnects, an RTSP camera that plays but sends no media, bandwidth exceeded, encoder restart / per-segment HLS remux failure, PID-bus stream_type mismatch, master-clock PLL fallback, bond path dead / degraded, SDI signal lost, cellular/starlink degradation, NMOS heartbeat lost, an upgrade refused because the new binary does not start on the host |
 | info | State changes: connections established, flows started, config updated, bandwidth recovery, encoder started, input/output CRUD, master-clock PLL recovery, bond path/aggregate recovery, SDI signal restored, upgrade lifecycle progress |

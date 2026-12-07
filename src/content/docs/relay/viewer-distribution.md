@@ -477,6 +477,17 @@ Three behaviours to plan around:
   nothing on any surface to say why.
 - Only the **node-wide** default is persisted into the relay's config file.
   Per-stream overrides are session-lifetime and do not survive a relay restart.
+- **After a restart** each window adopted from disk is held from age trimming,
+  its byte bound widened by what it adopted, until the manager names its
+  per-stream policies again or 10 minutes pass, so a long session window is not
+  cut to the node default meanwhile. Until its first `PUT`, an adopted stream's
+  `idle_secs` on `distribution.origin_streams[]`, and the idle grace the sweep
+  judges, count from its newest segment on disk (read off the host's wall
+  clock), not from the restart. Up to v0.21.0 they counted from the restart, so
+  every adopted window looked live for two minutes after each restart: the
+  manager refused another group a name nobody held (`409 stream_unclaimed_live`)
+  and a new session under a departed session's name whose window was still on
+  disk (`409 relay_drop_pending`) until the relay retired that window.
 - The relay must advertise the **`origin-policy`** capability or the manager
   refuses the push outright. An older relay applies the keys it recognises and
   ignores the rest, so it would ack a retention policy and hold none of it — the

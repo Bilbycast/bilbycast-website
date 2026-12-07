@@ -79,7 +79,7 @@ SSO is a commercially licensed feature. See the [SSO setup guide](/manager/secur
 | GET    | `/api/v1/nodes/{id}/resources`| The node's advertised resource budget    |
 | GET    | `/api/v1/nodes/{id}/psi-catalogs` | The most recent PSI catalogue cached per input, each with the time it was captured — the source list behind the track/PID picker |
 | GET    | `/api/v1/nodes/{id}/display-devices` | KMS connectors for the local-display output. `204` when the node reports none |
-| GET    | `/api/v1/nodes/{id}/sdi-devices` | DeckLink per-port health. Always `200` with a tagged envelope rather than an error — `state` is `unsupported` on an edge built without `sdi-decklink`, `offline` when the node is not connected, `no_devices` when no card was found |
+| GET    | `/api/v1/nodes/{id}/sdi-devices` | DeckLink per-port health. Always `200` with a tagged envelope rather than an error — `state` is `unsupported` on an edge built without `sdi-decklink`, `offline` when the node is not connected, `no_devices` when no card was found. An idle port whose card reports no signal while nothing captures from it carries `signal_status_unavailable: "idle_port"` and no `signal_locked`; the UI shows it as *Signal unknown*, not *No signal* |
 | GET    | `/api/v1/nodes/{id}/network-history` | Per-interface bandwidth and drop/error history behind the node page's sparklines |
 | GET    | `/api/v1/nodes/{id}/fabric-discovery` | Read-only projection of the cached health envelope — interface identities and addresses, PTP state, advertised MXL domains, NMOS state |
 | GET    | `/api/v1/device-types/{device_type}` | Metadata for one driver (`/ui-manifest` for its UI contract) |
@@ -488,8 +488,8 @@ The free tier supports a limited number of managed nodes. Commercial licenses un
 | Method | Path | Description |
 |--------|------|-------------|
 | GET    | `/api/v1/releases/{device_type}` | Recent published releases for a binary, as a version-picker source (`?channel=stable\|beta\|nightly`). Advisory only — a node reconstructs the download URL itself and verifies the Sigstore signature before trusting anything. |
-| POST   | `/api/v1/nodes/{id}/upgrade` | Upgrade one node to a named version |
-| POST   | `/api/v1/groups/{id}/upgrade` | Staged rollout across a group's nodes (Group Admin+) |
+| POST   | `/api/v1/nodes/{id}/upgrade` | Upgrade one node to a named version. Body `{version, channel?}`; a body naming `target_arch` or `variant` is refused `400 upgrade_override_unsupported` — the node installs the build it runs, which it picks itself |
+| POST   | `/api/v1/groups/{id}/upgrade` | Staged rollout across a group's nodes (Group Admin+). Same body rules as the per-node route; one rollout serves a group of mixed arches and variants |
 
 Nodes advertise the `upgrade` capability on their health payload; the UI hides these controls on nodes that do not. See [Remote Upgrade](/manager/remote-upgrade/).
 

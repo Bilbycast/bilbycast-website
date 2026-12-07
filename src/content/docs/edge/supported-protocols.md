@@ -279,6 +279,7 @@ Optional audio and video codec paths ship as Cargo features. The default build e
   - Digest and Basic authentication support
   - TCP interleaved (default, works through firewalls) or UDP transport
   - Automatic reconnection with configurable delay
+  - Receive watchdog (after v0.118.0): a session that plays but delivers no video or audio frame for `timeout_secs` is given up and retried, reported once per episode as `rtsp_no_media` / `rtsp_media_restored`
   - Received media is muxed into MPEG-TS with proper PAT/PMT program tables
   - Audio-only streams supported (PAT/PMT emitted even without video)
 - **Limitations:**
@@ -343,7 +344,7 @@ Optional audio and video codec paths ship as Cargo features. The default build e
   - **WHIP output** (client): Push media to external WHIP endpoints (CDN, cloud) — or to a bilbycast relay's [viewer-distribution](/relay/viewer-distribution/) ingest to reach browser viewers natively (WHEP SFU + LL-HLS), with no external streaming server and no ports opened on the edge
   - **WHEP output** (server): Serve browser viewers — endpoint at `/api/v1/flows/{id}/whep`
   - **WHEP input** (client): Pull media — H.264 video and Opus audio — from external WHEP servers, another edge's WHEP output among them. The TS layout follows the tracks the server actually sends: a track silent for 3 s while the other runs leaves the PMT, with the PCR moving to the audio when the video leaves. An answer the input cannot use raises `whep_answer_unusable`, and each pull's resource on the server is released with a `DELETE` when the pull ends. Up to and including v0.116.0 the input muxed the video alone — see [WHEP Input](/edge/configuration/#whep-input)
-- **Video:** H.264 only on egress (browsers don't decode HEVC over WebRTC). HEVC sources are auto-transcoded to H.264 by the same `VideoDecoder` / `VideoEncoder` pair used for explicit `video_encode` — drop an HEVC SRT feed onto a WHEP output and browsers just work. Validation rejects `x265` / `hevc_nvenc` targets for WebRTC outputs. The encoder is opened with `global_header = false` so SPS/PPS ride in-band on every IDR and the RFC 6184 packetizer forwards them as ordinary NAL units
+- **Video:** H.264 only on egress (browsers don't decode HEVC over WebRTC). HEVC sources are auto-transcoded to H.264 by the same `VideoDecoder` / `VideoEncoder` pair used for explicit `video_encode` — drop an HEVC SRT feed onto a WHEP output and browsers just work. Validation rejects `x265` / `hevc_nvenc` targets for WebRTC outputs. The encoder is opened with `global_header = false` so SPS/PPS ride in-band on every IDR and the RFC 6184 packetizer forwards them as ordinary NAL units. A viewer's keyframe request (PLI / FIR) is answered with an IDR when the encoder is libx264, NVENC, QSV or VAAPI — NVENC and QSV only in an edge after v0.118.0, coding a non-IDR intra picture a browser does not take as a keyframe before it; on RKMPP, and on passed-through H.264, the viewer waits for the next natural IDR ([Forced keyframes](/edge/codec-matrix/#forced-keyframes)).
 - **Audio:** Opus passthrough by default — Opus flows natively on WebRTC paths and gets muxed into MPEG-TS for SRT/RIST/RTP/UDP outputs. **Without `audio_encode`, AAC sources going to a WebRTC output automatically fall back to video-only.** Setting an `audio_encode` block (codec: `opus`) enables the Phase B chain: input AAC is decoded in-process via the Phase A `engine::audio_decode::AacDecoder` (FDK AAC by default, supporting AAC-LC / HE-AAC v1/v2 / multichannel) and re-encoded as Opus in-process via libavcodec + libopus (on the default `media-codecs` build; ffmpeg subprocess fallback when the feature is disabled), then written to the WebRTC audio MID via str0m. This is the marquee Phase A+B chain — **AAC RTMP contribution → Opus WebRTC distribution** — all inside one bilbycast-edge process with no external transcoder. Requires `video_only=false`.
 - **Audio track:** the program's first audio stream the output can publish (Opus, AAC, and on a `media-codecs` build MP2 / AC-3 / E-AC-3 / AAC-LATM — never AC-4; without `audio_encode`, the first Opus stream, which it passes through, ahead of one it would have to re-encode) unless `audio_encode.source_audio_pid` pins another. A pin it cannot use falls back with the Warning `audio_source_pid_not_found`, raised once for the output, not per viewer. When the program carries no audio stream it can publish, the output raises the Warning `audio_codec_unpublishable` once for the output (not on a `video_only` output), and `silent_fallback` lays silence there. Up to and including v0.116.0 the output took the first audio stream whatever its codec and ignored the pin, so an AC-4 first track published no audio, and held `silent_fallback`'s silence off
 - **MPTS-aware outputs:** on an MPTS input, WHIP/WHEP outputs select program by `program_number` or (default) lock onto the lowest-numbered program in the PAT. Single-program by spec.
@@ -373,7 +374,12 @@ Optional audio and video codec paths ship as Cargo features. The default build e
 - **Runtime:** `libDeckLinkAPI.so` (Blackmagic Desktop Video) is `dlopen`ed;
   the boot probe enumerates cards and advertises the `sdi-decklink` capability
   only on success, so a host with no card simply doesn't offer SDI. Per-port
-  hardware health rides `HealthPayload.sdi_devices[]`.
+  hardware health rides `HealthPayload.sdi_devices[]`. An idle port whose card
+  cannot report signal until a capture opens it (the original DeckLink Quad)
+  carries `signal_status_unavailable: "idle_port"` and no `signal_locked`
+  after v0.118.0, which the manager shows as *Signal unknown* rather than
+  *No signal*. 1080p23.98 and 1080p24 are the DeckLink modes `23ps` and
+  `24ps`, not `Hp23` / `Hp24`.
 
 ### MXL (Media eXchange Layer) — `mxl` feature
 - **Direction:** Input and Output (`mxl_video` / `mxl_audio` / `mxl_anc`)

@@ -438,7 +438,7 @@ Returns the created flow configuration in the standard envelope.
 
 | Status | Condition |
 |--------|-----------|
-| 400 | Validation failure (invalid addresses, empty ID/name, bad FEC params), or an input another enabled or running flow already holds |
+| 400 | Validation failure (invalid addresses, empty ID/name, bad FEC params), an input another enabled or running flow already holds, or an `assembly` past what one TS packet of PAT or PMT holds — 42 programs, 33 streams a program — with `pid_bus_psi_too_large` in the message |
 | 409 | A flow with the same ID already exists |
 | 500 | Failed to persist config to disk |
 
@@ -483,7 +483,7 @@ Returns the updated flow configuration.
 
 | Status | Condition |
 |--------|-----------|
-| 400 | Validation failure |
+| 400 | Validation failure, or an `assembly` past 42 programs or 33 streams a program that the update brings or changes (`pid_bus_psi_too_large` in the message). One the flow already holds, left as it is, is taken, so such a flow can be renamed or disabled without being fixed first; it is refused at its start |
 | 404 | Flow not found |
 | 500 | Failed to persist config to disk |
 
@@ -694,7 +694,7 @@ Hot-swap the PID-bus assembly plan of an assembled (PID-bus / MPTS) flow in plac
 
 | Status | Condition |
 |--------|-----------|
-| 400 | Assembly plan validation failure |
+| 400 | Assembly plan validation failure. An assembly past 42 programs or 33 streams a program (the PAT and each PMT go out in one TS packet) carries `pid_bus_psi_too_large` in the message and is refused before the running plan is touched |
 | 404 | Flow not found |
 | 409 | Flow is not an assembled flow |
 
@@ -1233,7 +1233,7 @@ Returns the new configuration with infrastructure secrets stripped (flow paramet
 
 | Status | Condition |
 |--------|-----------|
-| 400 | The body is not a config, config validation failure (duplicate flow IDs, invalid addresses, etc.), a tunnel it adds or changes is invalid (a relay tunnel without its `tunnel_encryption_key`, a direct tunnel without its `tunnel_psk`), or the body names `setup_token` |
+| 400 | The body is not a config, config validation failure (duplicate flow IDs, invalid addresses, etc.), a tunnel it adds or changes is invalid (a relay tunnel without its `tunnel_encryption_key`, a direct tunnel without its `tunnel_psk`), a flow `assembly` it adds or changes is past 42 programs or 33 streams a program (`pid_bus_psi_too_large` in the message; one held unchanged is taken, and refused at its start), or the body names `setup_token` |
 | 500 | Failed to persist config or individual flows failed to start |
 
 **curl example:**

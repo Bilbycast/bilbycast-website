@@ -59,11 +59,11 @@ When the structured-JSON log shipper is configured it sees every event *before* 
 | Severity | Message | Trigger | Details |
 |----------|---------|---------|---------|
 | info | Edge connected from {addr} | New QUIC connection accepted from an edge node | `{ remote_addr }` |
-| info | Edge disconnected from {addr} | Edge QUIC connection closed | `{ remote_addr }` |
-| warning | Edge connection failed: control stream error from {addr} | Failed to accept bidirectional control stream | `{ remote_addr }` |
+| info | Edge disconnected from {addr} | Edge QUIC connection closed. Not raised for the connections a stopping relay closes itself (after v0.21.0, on SIGTERM / SIGINT) | `{ remote_addr }` |
+| warning | Edge connection failed: control stream error from {addr} | Failed to accept bidirectional control stream. Not raised while the relay is stopping | `{ remote_addr }` |
 | warning | Connection rejected: per-IP cap exceeded ({n} active from {ip}) | New QUIC connection dropped at handshake — per-IP connection cap (`max_connections_per_ip`, default 64) reached. DoS mitigation | `{ error_code: "relay_dos_suspect", remote_addr, remote_ip, active_connections, cap }` |
 | warning | Protocol version mismatch with '{connection_id}': edge={v}, relay={v} | Edge Hello message version differs from relay | `{ edge_version, relay_version }` |
-| warning | QUIC connection accept failed: {error} | QUIC/TLS handshake failure at the server level | `{ error }` |
+| warning | QUIC connection accept failed: {error} | QUIC/TLS handshake failure at the server level. Not raised for a handshake cut short by the relay stopping | `{ error }` |
 
 **Source**: `src/session.rs`, `src/server.rs`
 
@@ -76,9 +76,9 @@ When the structured-JSON log shipper is configured it sees every event *before* 
 | info | Tunnel active (both sides bound) | Both ingress and egress edges have bound | `{ direction }` |
 | info | Tunnel waiting: {direction} side bound | Only one side has bound, waiting for peer | `{ direction }` |
 | info | Tunnel unbound by edge | Edge sent TunnelUnbind | |
-| warning | Tunnel bind rejected: invalid token | HMAC-SHA256 bind token verification failed | `{ remote_addr }` |
+| warning | Tunnel bind rejected: invalid token | HMAC-SHA256 bind token verification failed. Also raised, once per refused bind, for each tunnel whose edges are back on a relay just restarted with `require_bind_auth: true` before the manager has re-sent that tunnel's authorization ([Stopping](/relay/architecture/#stopping)): since the relay closes its connections as it stops (after v0.21.0), edges are back within a second or two, where the 25 s idle timeout used to hide this | `{ remote_addr }` |
 | warning | Tunnel bind rejected: per-connection cap exceeded | `TunnelBind` rejected — per-connection tunnel-bind cap (`max_tunnels_per_connection`, default 100) reached on this connection: it has that many sides bound, and this is another. DoS mitigation; relay replies `TunnelDown { reason: "per-connection tunnel limit exceeded" }` | `{ error_code: "relay_dos_suspect", remote_addr, active_binds, cap }` |
-| warning | Tunnel down: edge disconnected | Edge QUIC connection lost, affecting bound tunnel | |
+| warning | Tunnel down: edge disconnected | Edge QUIC connection lost, affecting bound tunnel. Not raised while the relay is stopping | |
 | warning | Native-UDP register rejected: invalid token | `Register` on the native plain-UDP plane (`:4434`) failed bind-token verification | `{ remote_addr, transport: "udp" }` |
 | warning | Native-UDP register rejected: per-IP session cap exceeded | `Register` on the native plain-UDP plane dropped — per-IP session cap reached. DoS mitigation | `{ error_code: "relay_dos_suspect", remote_addr, remote_ip, transport: "udp" }` |
 | warning | Native-UDP register rejected: implausible source address | `Register` on the native plain-UDP plane arrived from an address that can never be a legitimate slot occupant. `reason: "unroutable_source"` — an address no host can own (unspecified / multicast / broadcast / port 0); `reason: "both_slots_same_address"` — the tunnel's *opposite* slot already holds exactly this address, which would make the session forward to its own source (an unbounded loop if that address routes back to the relay). Not latchable — a slot is a send target | `{ error_code: "relay_invalid_source_addr", reason, remote_addr, remote_ip, transport: "udp" }` |
@@ -111,7 +111,7 @@ The `flow_id` field contains the tunnel UUID for all tunnel events.
 | Severity | Message | Trigger |
 |----------|---------|---------|
 | info | Secret rotated successfully | rotate_secret command completed |
-| warning | Credential persistence failed: {error} | Failed to write credentials to config file after rotation |
+| warning | Credential persistence failed: {error} | The config file could not be written to save a node secret around a rotation (the `rotate_secret` itself, putting the previous secret back when its acknowledgement could not be sent, or saving the one the manager accepted at the next authentication); `{error}` reads `cannot write {path}: {reason}`. A failed write leaves the file as it was: where its directory takes new files the relay writes a temporary file beside it and renames it over, and where it does not (the packaged `/etc/bilbycast`, which is root's) — or the kernel refuses the rename, as for a `relay.json` bind-mounted on its own into a container — it sets aside the room the new contents need before overwriting the file in place, so a full disk, a quota or the file-size limit fails before a byte changes. An I/O error or a power loss part-way through an in-place overwrite can still damage it; up to v0.21.0 any failed write could leave the file cut short, and the relay would not start until it was repaired. On `rotate_secret` the rotation is **refused** (`success: false`), so the manager keeps the old secret and the relay goes on presenting it |
 
 **Source**: `src/manager/client.rs`
 

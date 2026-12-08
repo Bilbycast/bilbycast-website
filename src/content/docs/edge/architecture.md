@@ -155,7 +155,7 @@ is reachable only by setting `bandwidth_profile` explicitly on the flow.
 ## Concurrency & Shutdown Model
 
 ```
-  main() shutdown signal (Ctrl+C)
+  main() shutdown signal (SIGTERM / Ctrl+C)
   │
   ├─▶ FlowManager.stop_all()
   │     │
@@ -169,7 +169,9 @@ is reachable only by setting `bandwidth_profile` explicitly on the flow.
   │     └─▶ Flow-N cancel_token.cancel()
   │           └─▶ (same hierarchy)
   │
-  ├─▶ TunnelManager.stop_all()
+  ├─▶ TunnelManager.stop_all() — every QUIC tunnel connection closed with
+  │     CLOSE_SHUTTING_DOWN, ≤ 1 s for the closes to go out (none waited
+  │     with no QUIC tunnel up)
   │
   └─▶ API server graceful shutdown
 

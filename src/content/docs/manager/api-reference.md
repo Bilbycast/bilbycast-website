@@ -70,8 +70,8 @@ SSO is a commercially licensed feature. See the [SSO setup guide](/manager/secur
 | PUT    | `/api/v1/nodes/{id}`          | Update node metadata                     |
 | DELETE | `/api/v1/nodes/{id}`          | Delete node                              |
 | POST   | `/api/v1/nodes/{id}/token`    | Regenerate registration token            |
-| GET / PUT | `/api/v1/nodes/{id}/config` | Read the cached config from a connected node, or push a whole configuration |
-| POST   | `/api/v1/nodes/{id}/command`  | Send a command to a connected node       |
+| GET / PUT | `/api/v1/nodes/{id}/config` | Read the cached config from a connected node, or push a whole configuration. A push whose flow `assembly` is past 42 programs or 33 streams a program is refused `422 pid_bus_psi_too_large` (`field: "flows[<i>].assembly"`) unless the node holds that plan for the flow already; so are `update_config` through `/command` and a config-history restore |
+| POST   | `/api/v1/nodes/{id}/command`  | Send a command to a connected node. A `create_flow`, `update_flow` or `update_flow_assembly` whose plan is past 42 programs or 33 streams a program is refused `422 pid_bus_psi_too_large`, an `update_flow` only where the node does not hold that plan for the flow already |
 | POST   | `/api/v1/nodes/{id}/reconcile`| Re-run config reconciliation against the node |
 | GET    | `/api/v1/nodes/{id}/config-history` | List stored configuration snapshots (`/{sid}`, `/{sid}/label`, `/{sid}/restore` act on one) |
 | POST   | `/api/v1/nodes/{id}/rotate-secret` | Rotate the node's auth secret (requires an active WebSocket) |
@@ -115,7 +115,7 @@ Inputs and outputs are first-class entities; flows reference them by ID. Every m
 | DELETE | `/api/v1/nodes/{id}/flows/{flow_id}/inputs/{input_id}` | Remove an input from a running flow |
 | POST   | `/api/v1/nodes/{id}/flows/{flow_id}/activate-input` | Make one input the flow's active input |
 | POST   | `/api/v1/nodes/{id}/flows/{flow_id}/outputs/{output_id}/active` | Enable or disable a single output |
-| PUT    | `/api/v1/nodes/{id}/flows/{flow_id}/assembly` | Hot-swap the PID-bus assembly plan. A plan the edge would refuse for its clocks answers `422` with `error_code: "pid_bus_master_clock_mismatch"` and `details` naming the two slots (`slot_out_pid`, `reference_out_pid`), their inputs and clocks, and `take_input_id`, the input whose Take brings them together (`null`: the flow starts on them). For an edge up to v0.117.0 `details` names one slot, its input and the input it clashes with |
+| PUT    | `/api/v1/nodes/{id}/flows/{flow_id}/assembly` | Hot-swap the PID-bus assembly plan. A plan the edge would refuse for its clocks answers `422` with `error_code: "pid_bus_master_clock_mismatch"` and `details` naming the two slots (`slot_out_pid`, `reference_out_pid`), their inputs and clocks, and `take_input_id`, the input whose Take brings them together (`null`: the flow starts on them). For an edge up to v0.117.0 `details` names one slot, its input and the input it clashes with. A plan of more than 42 programs, or a program of more than 33 streams, does not fit the one TS packet the edge sends its PAT and each PMT in, and is refused `422` + `error_code: "pid_bus_psi_too_large"` before anything is sent; flow create and update answer it too (`field: "flow.assembly"`), an update only where the node does not hold that plan for the flow already ([Size limits](/manager/node-bus/#size-limits--42-programs-33-slots-a-program)) |
 | POST   | `/api/v1/nodes/{id}/flows/{flow_id}/master-clock/lipsync` | Apply the per-flow lip-sync trim |
 | POST   | `/api/v1/nodes/{id}/flows/{flow_id}/reset-counters` | Reset the flow's stats counters |
 | GET    | `/api/v1/nodes/{id}/flows/{flow_id}/thumbnail` | Latest flow thumbnail (`…/inputs/{input_id}/thumbnail` per input) |
@@ -454,10 +454,10 @@ The log is append-only at the data layer; no API path deletes rows. The UI page 
 |--------|---------------------------------|------------------------------------------------------------|
 | GET    | `/api/v1/settings`              | Get current settings                                       |
 | PUT    | `/api/v1/settings`              | Update settings                                            |
-| GET    | `/api/v1/settings/tls`          | Get TLS certificate info                                   |
-| GET    | `/api/v1/settings/acme`         | Get ACME / Let's Encrypt status                            |
-| POST   | `/api/v1/settings/acme/configure` | Configure ACME / Let's Encrypt certificate provisioning  |
-| POST   | `/api/v1/settings/acme/renew`   | Force an immediate certificate renewal                     |
+| GET    | `/api/v1/settings/tls`          | Get TLS certificate info: subject, issuer, expiry (`not_after`; up to v0.93.0 `Unknown` for every certificate), source, self-signed |
+| GET    | `/api/v1/settings/acme`         | Get ACME / Let's Encrypt status, for the configuration in force now (environment and config file over the saved settings). `status` is `active` / `requesting` / `error` / `disabled`, or `restart_required` when ACME is on but this instance started without it and so runs no renewal loop; `500` when the saved settings cannot be read |
+| POST   | `/api/v1/settings/acme/configure` | Save the ACME settings and turn ACME on. Answers `certificate_requested` (this instance's renewal loop orders one now), `restart_required` (it runs no loop until a restart) and `overridden` (the fields the environment or config file hold at another value, which stay in force) |
+| POST   | `/api/v1/settings/acme/renew`   | Order a new certificate now, whatever the one on disk says (**Request Renewal**). `{success: false, error}` when ACME is off or this instance runs no renewal loop |
 | POST   | `/api/v1/settings/acme/disable` | Turn ACME off and fall back to the configured cert source  |
 | GET    | `/api/v1/settings/sso`          | Current OIDC/SSO configuration (secrets masked)            |
 

@@ -226,7 +226,7 @@ At startup, the manager detects self-signed certificates and surfaces a warning 
 
 Three methods are available, from most to least recommended:
 
-1. **ACME / Let's Encrypt** — automatic provisioning and renewal. Private keys generated on-server using ECDSA P-256 and never transmitted. HTTP-01 challenge on port 80. Certificates hot-reload without restart.
+1. **ACME / Let's Encrypt** — automatic provisioning and renewal. Private keys generated on-server using ECDSA P-256 and never transmitted. HTTP-01 challenge on port 80. Certificates hot-reload without restart. A certificate is ordered only when the one held is missing, self-signed, not recorded as issued for the configured domain and directory, or within 30 days of expiry, or on **Request Renewal** or a saved configuration ([when a certificate is ordered](/manager/tls-deployment/#renewal-and-hot-reload)); up to manager v0.93.0 one was ordered at every start and every 12 hours, which spent Let's Encrypt's weekly limit and changed the certificate under every node pinning it (`cert_fingerprint`).
 2. **File-based (certbot)** — manual management via `BILBYCAST_TLS_CERT` / `BILBYCAST_TLS_KEY`. The key file's PEM header must match its encoding, or `serve` stops at startup — see [TLS deployment](/manager/tls-deployment/).
 3. **Behind proxy** — LB terminates TLS; no certificates needed on the manager.
 

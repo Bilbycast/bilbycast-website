@@ -135,6 +135,11 @@ later can pass that check, so confirm it with
 `systemctl status bilbycast-portal`. Upgrading with a *lean* tarball on a host
 that runs a portal warns and leaves the portal alone.
 
+A portal after relay v0.21.0 stops on SIGTERM, which is how systemd stops it,
+as on SIGINT: it stops taking connections, answers the requests in flight for
+up to 2 s, and exits 0, so a download cut by a stop is one longer than that.
+Up to v0.21.0 it listened for SIGINT alone, and SIGTERM killed it mid-request.
+
 From relay 0.15.0 the script also **refreshes the portal's unit file** when the
 release's differs from the one at
 `/etc/systemd/system/bilbycast-portal.service`, then runs

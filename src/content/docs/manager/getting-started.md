@@ -409,7 +409,7 @@ Full detail (including the file-based and behind-proxy setup blocks): [TLS deplo
 
 ### ACME / Let's Encrypt walkthrough
 
-Replaces the self-signed cert from step 3 with a real Let's Encrypt cert that browsers trust out of the box. Once enabled, the manager auto-renews ~30 days before expiry — set and forget.
+Replaces the self-signed cert from step 3 with a real Let's Encrypt cert that browsers trust out of the box. Once enabled, the manager orders a new certificate when the one it has is within 30 days of expiry, and not before — set and forget. (Up to manager v0.93.0 it ordered one at every start and every 12 hours; see [Renewal and hot-reload](/manager/tls-deployment/#renewal-and-hot-reload).)
 
 **Prerequisites** — all four must be true; otherwise issuance fails and the manager keeps serving the self-signed fallback.
 
@@ -428,8 +428,9 @@ Easiest for one-off installs and the only path that lets you watch ACME status l
 4. Fill in **Domain** (the FQDN you set up DNS for) and **Contact email**.
 5. Leave **Use staging environment** unticked unless you're testing the plumbing (staging certs are valid but not trusted by browsers — see [TLS deployment](/manager/tls-deployment/) for when to use it).
 6. Click **Save**.
+7. **Restart the manager once**: `sudo systemctl restart bilbycast-manager` (foreground install: Ctrl-C, then re-run `serve`). The manager from step 6 started without Let's Encrypt, so it runs no renewal loop and has no port-80 listener: the page answers that the settings are saved and that a certificate is requested once it is restarted, and the status reads **Restart needed**. At the restart the manager reads the saved settings, binds port 80 and orders the certificate.
 
-The manager kicks off issuance immediately. Status flips to **Requesting → Active** in the UI within ~10 seconds when issuance succeeds. The new cert hot-reloads into the TLS listener — no restart, no operator action.
+Status then flips to **Requesting → Active** in the UI within ~10 seconds when issuance succeeds. From here on a save on this page (a new domain, staging ↔ production) orders a certificate at once, and the new cert hot-reloads into the TLS listener — no restart, no operator action. (Up to manager v0.93.0 the first save answered *Certificate request initiated* and nothing was ordered until a restart.)
 
 Verify the live cert from the VM:
 
@@ -485,7 +486,7 @@ sudo journalctl -u bilbycast-manager -f
 
 #### UI vs env vars — pick one source of truth
 
-Env vars **override** the UI for `_ENABLED` / `_DOMAIN` / `_EMAIL` / `_STAGING` at boot. If you set both, the UI form appears to do nothing — silently. If you started with env vars and want to switch to UI-managed (so the form is live), remove **only those four** env lines:
+Env vars **override** the UI for `_ENABLED` / `_DOMAIN` / `_EMAIL` / `_STAGING`, at boot and at every renewal check. If you set both, a save on the page names each setting the environment (or the config file's `[acme]` block) holds at another value, which stays in force, and **Disable** is refused while `BILBYCAST_ACME_ENABLED=true` (or `[acme].enabled = true`) turns it on (up to manager v0.93.0 the form appeared to do nothing, silently). If you started with env vars and want to switch to UI-managed (so the form is live), remove **only those four** env lines:
 
 ```bash
 # Systemd
@@ -502,12 +503,15 @@ The cert files themselves live in `BILBYCAST_ACME_DIR` (`/var/lib/bilbycast-mana
 **Watch for these log lines** to confirm issuance:
 
 ```
-ACME enabled for domain manager.example.com
-Listening on 0.0.0.0:80 (ACME HTTP-01 challenge)
-Listening on 0.0.0.0:8443 and [::]:8443
-ACME challenge received from <let's-encrypt-ip>
-ACME certificate issued, valid until <date>
+ACME / Let's Encrypt enabled domain=manager.example.com staging=false
+ACME HTTP-01 challenge listener on 0.0.0.0:80
+bilbycast-manager listening on 0.0.0.0:8443 with TLS (HTTPS/WSS)
+Ordering an ACME certificate: the certificate is the self-signed fallback domain=manager.example.com staging=false
+ACME certificate obtained and saved domain=manager.example.com cert_path=/var/lib/bilbycast-manager/acme/domain.cert.pem
+ACME certificate renewed and hot-reloaded
 ```
+
+The `Ordering an ACME certificate:` line says why it orders: `there is no certificate`, `the certificate is the self-signed fallback`, `the certificate is not recorded as issued for the configured domain and directory`, `the certificate expires <date>` or `a renewal was requested`. A start that keeps its certificate logs none of them.
 
 Then open `https://manager.example.com:8443/` from a browser — you should see a valid green-lock cert with no self-signed warning. The cert renews automatically; you don't have to touch this again.
 

@@ -36,7 +36,8 @@ Multiple relays can run behind a load balancer. The only auth state is pre-autho
 |                          bilbycast-relay process                          |
 |                                                                           |
 |  tokio::select! { quic_server, udp_relay(:4434), rest_api, manager,       |
-|                   ctrl_c }                                                 |
+|                   SIGTERM/SIGINT }                                        |
+|    — any ends it, after every edge is closed (§ Stopping, at most 2 s)    |
 |                                                                           |
 |  +----------------------------------+   +-----------------------------+  |
 |  |        QUIC Server (:4433)       |   |     REST API (:4480)        |  |
@@ -194,6 +195,18 @@ What becomes of a tunnel is told to its edges on streams the relay opens:
 | another connection bound its side | nothing | nothing: it stays `ready`, and is not heard |
 
 Edges up to v0.117.0 read these only while connecting: once up, such an edge stayed `ready` whatever became of its tunnel, and one whose side was removed did not bind it again until its connection ended or it was restarted. An unread message also used up one of the 256 streams the edge allows the relay; with none left the relay spent 5 s on each further one. Any relay release tells a newer edge, and there is no upgrade order.
+
+## Stopping
+
+On SIGTERM (systemd's stop, `KillSignal=SIGTERM`) or SIGINT a relay after v0.21.0 closes every edge's QUIC connection itself, with the application close code `CLOSE_SHUTTING_DOWN` (2) and the reason `relay shutting down`. New connections are refused from that moment, the REST API answers what it has been asked, and the process exits 0 once the closed connections are done with, or after 2 s (a request still open gets one more second at most), well inside the unit's `TimeoutStopSec=10` — 4 s at most whatever is still running. A stop takes a few round trips, and the whole 2 s when an edge was mid-handshake at the stop. Whatever else ends the relay (the QUIC server, the REST API or the manager link) goes through the same close. The sessions it closes raise nothing — no `Edge disconnected`, no `Tunnel down: edge disconnected`, and no `peer disconnected` to a peer whose own connection is closing too.
+
+Up to v0.21.0 the relay listened for SIGINT alone, so SIGTERM killed it with every connection open. A relay draws new stateless-reset keys each start, so once restarted it could not tell an edge its connection had gone either, and every QUIC tunnel through it stayed down until the edges' 25 s idle timeout — a two-relay tunnel moved to its other relay only then.
+
+What an edge does with the close is the edge's: one after v0.118.0 connects to a tunnel's other relay at once, or, with one relay, to this one after its usual second, and for 15 s takes this relay refusing it as its restart rather than an alarm ([A relay that stops](/edge/configuration/#redundant-relay-failover)). An older edge takes it as any other close and connects again about a second later, to this relay first. The code is not a message: `TUNNEL_PROTOCOL_VERSION` stays 2, and no upgrade order applies between relays and edges — but upgrade both edges of a two-relay tunnel together, since while they differ a restart of the relay the tunnel is on splits it for about 10 s. An edge after v0.118.0 closes its own connections with the same code as it stops, which the relay treats as any other edge leaving.
+
+Edges are now back within a second or two, which is before a restarted relay holds its bind tokens again (above). Under `require_bind_auth: true` it holds none until the manager has sent each tunnel's `authorize_tunnel` again, one tunnel at a time once the relay's link to it is up, and refuses an edge that binds first with `TunnelDown { reason: "bind authentication failed" }`, raising a Warning `Tunnel bind rejected: invalid token` for each such bind. An edge after v0.118.0 raises one Warning (`Tunnel bind refused by a relay that has just restarted`) and binds again every second until its token is back; an older one raises the Critical `Tunnel bind rejected by relay` and tries again after its doubling wait. Either way the tunnel is up within seconds of its token. Up to v0.21.0 the 25 s idle timeout hid this window: edges were rarely back before the tokens.
+
+The native plain-UDP plane needs nothing: it holds no connection to close, and an edge after v0.117.0 that has a `Register` refused by a stopped relay sends its next ones every second, so it finds the relay again within a second of its return. Viewer distribution (if enabled) is not closed: its WHEP sessions, ingests and HTTP requests end with the process as before, and a browser's player connects again by its own back-off. The `bilbycast-portal` binary also stops on SIGTERM, answering the requests in flight for up to 2 s ([Portal — Upgrading](/relay/portal/#upgrading)).
 
 ## Tunnel State Machine
 
@@ -372,7 +385,7 @@ Security is defense-in-depth: end-to-end encryption protects payload confidentia
   |
   +-- Manager client task (manager/client.rs) -- optional outbound WebSocket
   |
-  +-- Ctrl+C handler ------------ graceful shutdown
+  +-- SIGTERM / SIGINT ---------- close every edge, then exit (§ Stopping)
 
   Zero locks:
     - DashMap for concurrent maps (lock-free sharded HashMap)

@@ -197,7 +197,7 @@ Without `audio_encode` set, an assembly referencing one of these three inputs fa
 ## Runtime behaviour
 
 - The assembler subscribes to the per-ES bus (`(input_id, source_pid) → EsPacket`), rewrites each 188-byte TS packet's PID to the configured `out_pid`, stamps a per-out-PID monotonic continuity counter, bundles 7 TS packets into MTU-safe 1316-byte RTP packets, and publishes them onto the flow's existing broadcast channel — exactly where a passthrough forwarder would.
-- PAT and PMT are **synthesised on a 100 ms cadence**. When the PAT set changes, `PAT.version_number` bumps mod 32. When a program's slot composition, `pcr_source`, `program_number` or `pmt_pid` changes, that program's `PMT.version_number` bumps mod 32. Both counters advance monotonically across swaps to avoid phantom-version collisions, and a program that goes and comes back does not start over.
+- PAT and PMT are **synthesised on a 100 ms cadence**. When the PAT set changes, `PAT.version_number` bumps mod 32. When a program's slot composition, `pcr_source`, `program_number` or `pmt_pid` changes, that program's `PMT.version_number` bumps mod 32. Both counters advance monotonically across swaps to avoid phantom-version collisions, and a program that goes and comes back does not start over. The PAT and each PMT go out in one TS packet, which caps an assembly at 42 programs and a program at 33 streams ([Size limits](#size-limits--42-programs-33-streams-a-program)).
 - Each slot's ES_info descriptor loop is **copied through** from its source PMT, re-resolved per input from the live PSI catalogue on every PSI tick. Only a whitelist survives — registration `0x05`, ISO-639 language `0x0A`, stream identifier `0x52`, teletext `0x56`, subtitling `0x59`, DVB AC-3 `0x6A`, E-AC-3 `0x7A`, DTS `0x7B`, AAC `0x7C`, extension `0x7F`; CA and network-private tags are stripped, because the assembled mux is not the source mux. A change to a slot's descriptor set bumps that program's `PMT.version_number`. The PMT is emitted as a single TS packet (`section_length` ≤ 180), so descriptor loops are admitted greedily in slot order and any slot whose loop would overflow emits `es_info_length = 0` rather than splitting the section.
 - PCR rides onto the TS in the referenced slot's source packets. An output that has had one program since the flow started has it regenerated, together with the PES timestamps. One of several programs, and one that has had several since the flow started, has it as the source sent it.
 - A 10 ms safety-net flush keeps partially-filled bundles shipping during sparse periods (audio-only idle, keyframe gaps) so downstream sockets never see multi-second silence.
@@ -278,6 +278,18 @@ All enforced at config-save time (plus belt-and-braces checks at flow bring-up).
 - Hitless nested inside another Hitless is rejected.
 - **Switch slot rules:** `legs.length` in `1..=64`; no two legs may share identity (`(input_id, source_pid)` for `pid` legs, `(input_id, kind)` for `essence` legs); `initial_input_id` must match at least one leg's `input_id`; when every leg is `essence`-typed, all `kind` values must agree; Switch nested inside Hitless is rejected; Switch nested inside Switch is type-system impossible.
 - Non-TS inputs without a valid `audio_encode` are rejected at flow bring-up with a specific `pid_bus_*` error code.
+- At most **42 programs** in an assembly and **33 streams** in a program, refused `pid_bus_psi_too_large` (below).
+
+## Size limits — 42 programs, 33 streams a program
+
+The assembler sends the PAT and each PMT in one TS packet, so a section must fit the 180 bytes that leaves (188 less the 4-byte header, the pointer field and the 3 bytes ahead of `section_length`):
+
+- **42 programs** in an assembly (`kind = "mpts"`): the PAT holds 4 bytes a program.
+- **33 streams** in a program: its PMT holds 5 bytes a stream. A descriptor a stream carries through from its source is kept only while the PMT still fits; the assembler writes none of its own.
+
+An assembly past either is refused `pid_bus_psi_too_large`, naming the program count or the program and its stream count, before anything is saved, acked or started. `POST /api/v1/flows`, `PUT /api/v1/flows/{flow_id}/assembly` and the manager's `create_flow` and `update_flow_assembly` always judge it (on `command_ack.error_code` for the WS commands). `PUT /api/v1/flows/{flow_id}`, `PUT /api/v1/config` and the manager's `update_flow` and `update_config` judge only a plan the edit adds or changes: a flow they hold unchanged is taken, so such a flow can still be renamed or disabled without being fixed first. A `config.json` that already holds such a flow still loads and the node starts; that flow alone is refused at its start, with a Critical `pid_bus_psi_too_large` event, and every other flow starts. The manager refuses the same plans itself before sending them, in the edge's words ([Node Bus Matrix — Size limits](/manager/node-bus/#size-limits--42-programs-33-slots-a-program)).
+
+Such a flow never sent a picture: up to v0.118.0 every route took the plan, the assembler's thread panicked writing past the packet, and the flow showed as running with nothing on its outputs. No upgrade order follows from the change.
 
 ## Related
 

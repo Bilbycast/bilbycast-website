@@ -182,13 +182,15 @@ Launch:
 
 For a self-signed manager cert (only relevant if you skipped ACME / Let's Encrypt on the manager), add `"accept_self_signed_cert": true` inside the `manager` block **and** export `BILBYCAST_ALLOW_INSECURE=1` before launching. The env var is a deliberate safety guard.
 
-On first connect the relay swaps the registration token for a permanent `node_id` + `node_secret`, **rewrites `relay.json` in place** with those values (removing the now-spent registration token), and reconnects automatically going forward. Registration isn't the only rewrite — the relay re-writes the file whenever the manager changes something that has to survive a restart:
+On first connect the relay swaps the registration token for a permanent `node_id` + `node_secret`, **rewrites `relay.json`** with those values (removing the now-spent registration token), and reconnects automatically going forward. Registration isn't the only rewrite — the relay re-writes the file whenever the manager changes something that has to survive a restart:
 
 - **Registration** — `node_id` + `node_secret` in, spent `registration_token` out.
 - **`rotate_secret`** — the manager replaces `manager.node_secret` in place.
 - **A [viewer-distribution](/relay/viewer-distribution/) push** — `distribution.enabled`, the token secret, the three token gates (`require_viewer_token` / `require_origin_token` / `require_ingest_token`), `public_ip`, `public_base_url`, `portal_url`, cascade sources, and the node-wide origin storage policy. Per-stream overrides deliberately do **not** persist; they belong to a session.
 
 Don't be surprised when your `relay.json` looks different after the first boot — that's the persistence working as intended, and it's why you configure distribution from the manager rather than by hand. The file's runtime user (`bilbycast-relay` on the systemd install in step 4) must be able to write it; step 4 sets the ownership accordingly.
+
+**A save that fails leaves `relay.json` as it was** (relay after v0.21.0). Where the file's directory takes new files, the relay writes a temporary `.relay.json.tmp` beside it and renames it over `relay.json`. Where it does not — the packaged `/etc/bilbycast` from step 4 is root's, with only `relay.json` the relay's — or the kernel refuses the rename (a `relay.json` bind-mounted on its own into a container, or another user's file in a sticky directory), the relay first sets aside the room the new contents need and then overwrites the file in place, so a full disk, a quota or the file-size limit fails before a byte changes. An I/O error or a power loss during that overwrite can still damage the file; up to v0.21.0 any failed save could leave a fragment the next start refused, often costing the node secret. A distribution push saves the manager identity the relay is authenticated with now beside the distribution block, so it never writes back a spent registration token or a secret from before a rotation (up to v0.21.0 it could, over a file the relay could not re-read, and the next restart was refused). A config file the relay has to create is made readable by its owner only (`0600`).
 
 ## 4. systemd service
 
@@ -214,6 +216,11 @@ RestartSec=3
 # upgrade gets rolled back instead of respawning forever.
 StartLimitInterval=300
 StartLimitBurst=10
+# On SIGTERM the relay closes every edge's QUIC connection, saying it is
+# shutting down, so edges connect again within a second (to a tunnel's other
+# relay at once) rather than at their 25 s idle timeout, and exits within 2 s
+# as a rule and 4 s at most. Relays up to v0.21.0 were killed by it with
+# every connection open.
 KillSignal=SIGTERM
 TimeoutStopSec=10
 
@@ -345,7 +352,7 @@ sudo ./upgrade-relay.sh --dry-run               # download + verify only; print 
 sudo ./upgrade-relay.sh --target-version 0.7.0  # pin to a specific tag
 ```
 
-The opaque forwarder is stateless — a restart drops connected edges, which all reconnect automatically. For zero-disruption forwarder upgrades, run multiple relay instances behind a load balancer and roll through them one at a time. That does nothing for viewers on a `-distribution` relay: their WHEP sessions end with the process and they have to reload (the on-disk DVR window is adopted back on start, so the playable depth survives the bounce). Pass `--help` for every flag, including `--service`, `--binary-path`, `--health-url`, `--health-timeout`, `--no-rollback`, `--no-verify-cosign` (for air-gapped boxes that can't install cosign), `--channel` (`stable` | `nightly` | `beta`) and `--variant` (`auto` | `distribution` | `default`).
+The opaque forwarder is stateless — a restart drops connected edges, which all reconnect automatically. A relay after v0.21.0 closes each edge's QUIC connection as it stops, saying so, and exits within 2 s, so edges are back within a second or two of its return, and an edge after v0.118.0 moves a two-relay tunnel to the other relay at once ([Stopping](/relay/architecture/#stopping)); up to v0.21.0 they waited out their 25 s idle timeout. Upgrade both edges of a two-relay tunnel together: while only one is after v0.118.0, a restart of the relay the tunnel is on splits it for about 10 s. For zero-disruption forwarder upgrades, run multiple relay instances behind a load balancer and roll through them one at a time. That does nothing for viewers on a `-distribution` relay: their WHEP sessions end with the process and they have to reload (the on-disk DVR window is adopted back on start, so the playable depth survives the bounce). Pass `--help` for every flag, including `--service`, `--binary-path`, `--health-url`, `--health-timeout`, `--no-rollback`, `--no-verify-cosign` (for air-gapped boxes that can't install cosign), `--channel` (`stable` | `nightly` | `beta`) and `--variant` (`auto` | `distribution` | `default`).
 
 `--variant` defaults to `auto`, which inspects the installed binary and keeps the relay on the build it is already running — so an upgrade can't silently swap a distribution relay for the lean forwarder and take its viewers off air. Name a variant explicitly only when you actually want to move between the two.
 

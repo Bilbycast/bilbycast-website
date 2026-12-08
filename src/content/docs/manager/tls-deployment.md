@@ -27,7 +27,7 @@ The simplest path for any manager that has a stable public DNS name. The manager
 
 Two paths to enable ACME, same outcome:
 
-- **Manager UI** (recommended for interactive installs). Settings → TLS / ACME → tick **Enable Let's Encrypt** → fill in **Domain** and **Contact email** → **Save**. The manager kicks off issuance, hot-reloads the cert when it lands, and lets you watch status flip from Requesting → Active in the UI.
+- **Manager UI** (recommended for interactive installs). Settings → TLS / ACME → tick **Enable Let's Encrypt** → fill in **Domain** and **Contact email** → **Save**. On a manager that started with ACME on, the save orders a certificate at once, hot-reloads it when it lands, and you watch status flip from Requesting → Active in the UI. A manager that started without it (a fresh install on its self-signed certificate, for one) runs no renewal loop and has no port-80 listener yet: the save is kept, the status reads **Restart needed**, and the certificate is ordered at the next start (`sudo systemctl restart bilbycast-manager`). Up to manager v0.93.0 such a save answered *Certificate request initiated* and nothing followed until a restart.
 - **Env vars** (declarative provisioning — Ansible / Terraform / Compose). Append to your existing `manager.env`, drop any prior file-based TLS lines, restart:
 
   ```bash
@@ -53,15 +53,27 @@ Requirements:
 
 ### Renewal and hot-reload
 
-The manager runs a background task that checks the cert **every 12 hours** (plus an immediate check on process startup). When the cert is within 30 days of expiry — or missing entirely — it triggers a renewal in the background. **The new cert is hot-reloaded without restarting the manager** — active WebSocket connections stay up, and new connections immediately use the new cert.
+A renewal loop runs on a manager that starts in direct mode with ACME enabled. It checks the certificate once at start and then **every 12 hours**, and orders one from Let's Encrypt only when one of these holds:
 
-Renewal failures land on the Events page as **Warning** events in category **`tls`** against node `system`, with the message `ACME certificate request failed: <error>`; a successful renewal lands as an **Info** event in the same category, `ACME certificate renewed successfully`. There is no event *kind* — filter by category and message text. Both are platform-scoped, so only a SuperAdmin sees them. The retry uses exponential backoff (1h initial, capped at 24h). The manager keeps retrying until renewal succeeds or the cert actually expires.
+- there is no certificate in the ACME state directory, or it does not read;
+- the certificate there is the self-signed fallback the manager serves until its first issuance;
+- it is not recorded as issued for the domain and Let's Encrypt directory (production or staging) configured now. The manager writes that record beside the certificate when it is issued, in `domain.issuance.json`, naming the certificate by its SHA-256, so a certificate with no record, or one replaced under its record (by hand, by an older release, or by another instance sharing the state directory), counts as issued for something else;
+- it has **30 days or less** left;
+- **Request Renewal** was pressed or the ACME settings were saved, which order one whatever the certificate. A press or save made while an order is already running is answered by that order rather than buying a second certificate straight after it.
 
-One failure mode is quieter than the rest: if the cert is issued but the in-process hot-reload fails, the manager logs `Failed to hot-reload TLS certificate` and sets the ACME status to Error with the reason, but writes **no** event — check the process log or `/api/v1/settings/acme` (Settings → TLS / ACME) rather than the Events page.
+Otherwise the certificate is kept. **A new cert is hot-reloaded without restarting the manager** — active WebSocket connections stay up, and new connections immediately use the new cert. The TLS page shows the certificate's real expiry, and the first check that keeps a good certificate clears an error an earlier one left.
+
+Up to manager v0.93.0 the manager could read no certificate's expiry, so it ordered a new certificate at every start and every 12 hours. That spent Let's Encrypt's limit of five certificates a week for one domain within three days (sooner under restarts), and every node that pins the manager's certificate (`cert_fingerprint`) lost its link at each issue. The TLS card's **Expires** read *Unknown* for every certificate. Certificates from those releases carry no issuance record, so **the first start after upgrading orders one more**: re-pin `cert_fingerprint` on pinned nodes after it. From then on a pinned node needs a new pin only at each real issuance: once a certificate is within 30 days of its expiry, or when someone presses **Request Renewal** or saves the ACME settings.
+
+Each check reads the ACME configuration in force at that moment, so a domain or staging change saved on the TLS page applies at once, without a restart; switching between staging and production creates a Let's Encrypt account on the new directory. The environment and the config file still outrank the page: a save names any setting they hold at another value, and a disable they override is refused with the reason. A manager that cannot read its ACME settings from the database skips the check and tries again a minute later rather than treating ACME as off, and one that cannot read them at startup refuses to start.
+
+A failed order is retried after an hour, doubling to a day at most; **Request Renewal** or a save starts a check during that wait (up to v0.93.0 they did nothing until it ran out). The backoff lives in memory, so every start that finds no usable certificate orders once. The manager keeps retrying until renewal succeeds or the cert actually expires.
+
+Each issuance and each failed order raises a platform-scoped event in category **`tls`** against node `system` — **Info** `ACME certificate renewed successfully`, **Warning** `ACME certificate request failed: <error>` — but today those events do not reach the Events page: no `nodes` row named `system` exists, so the insert is refused. Watch the process log and Settings → TLS / ACME (`/api/v1/settings/acme`), which carry both. A certificate obtained whose in-process hot-reload then fails raises no event at all: the manager logs `Failed to hot-reload TLS certificate`, sets the ACME status to Error with the reason, and loads the certificate from disk at its next check.
 
 ### Backups
 
-The ACME state — including the account key, the issued cert, and the renewal metadata — is stored under the manager's data directory (`BILBYCAST_DATA_DIR`, default `/var/lib/bilbycast-manager/`). Back this up if you don't want to re-issue from scratch after a manager rebuild. The Postgres cluster the manager points at via `BILBYCAST_DATABASE_URL` lives separately and is backed up on its own schedule.
+The ACME state — the account key, the issued cert and its key, and the issuance record `domain.issuance.json` — is stored in the ACME state directory (`BILBYCAST_ACME_DIR`, default `data/acme` under the working directory; the install guide pins it to `/var/lib/bilbycast-manager/acme`). Back this up if you don't want to re-issue from scratch after a manager rebuild, and restore the record with the certificate: a certificate without its record is ordered again at the next start. The Postgres cluster the manager points at via `BILBYCAST_DATABASE_URL` lives separately and is backed up on its own schedule.
 
 ## File-based certificates
 

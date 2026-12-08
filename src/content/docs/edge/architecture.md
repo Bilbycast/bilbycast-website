@@ -157,7 +157,9 @@ is reachable only by setting `bandwidth_profile` explicitly on the flow.
 ```
   main() shutdown signal (SIGTERM / Ctrl+C)
   │
-  ├─▶ FlowManager.stop_all()
+  ├─▶ API server graceful shutdown
+  │
+  ├─▶ FlowManager.stop_all_within(10 s) — every flow at once
   │     │
   │     ├─▶ Flow-1 cancel_token.cancel()
   │     │     ├─▶ input_task (child token) ──▶ exits select! loop
@@ -173,7 +175,7 @@ is reachable only by setting `bandwidth_profile` explicitly on the flow.
   │     CLOSE_SHUTTING_DOWN, ≤ 1 s for the closes to go out (none waited
   │     with no QUIC tunnel up)
   │
-  └─▶ API server graceful shutdown
+  └─▶ BondRouteManager.teardown_all()
 
   Hot-add/remove (runtime, no restart):
   ├─ add_output()    ──▶ new child token + subscribe to broadcast

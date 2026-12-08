@@ -409,13 +409,13 @@ Full detail (including the file-based and behind-proxy setup blocks): [TLS deplo
 
 ### ACME / Let's Encrypt walkthrough
 
-Replaces the self-signed cert from step 3 with a real Let's Encrypt cert that browsers trust out of the box. Once enabled, the manager orders a new certificate when the one it has is within 30 days of expiry, and not before — set and forget. (Up to manager v0.93.0 it ordered one at every start and every 12 hours; see [Renewal and hot-reload](/manager/tls-deployment/#renewal-and-hot-reload).)
+Replaces the self-signed cert from step 3 with a real Let's Encrypt cert that browsers trust out of the box. Once enabled, the manager orders a new certificate when it has none it can use (missing or unreadable, the self-signed fallback, or issued for another domain or Let's Encrypt directory), when the one it has is within 30 days of expiry, or on **Request Renewal** or a save — set and forget. (Up to manager v0.93.0 it ordered one at every start and every 12 hours; see [Renewal and hot-reload](/manager/tls-deployment/#renewal-and-hot-reload).)
 
 **Prerequisites** — all four must be true; otherwise issuance fails and the manager keeps serving the self-signed fallback.
 
 1. The manager is already running on `https://<vm-ip>:8443/` and you can log in (step 6 completed).
 2. A public **DNS A record** (and ideally AAAA for IPv6) for the hostname you'll request — e.g. `manager.example.com` → your VM's public IP. Verify with `dig +short manager.example.com` against `curl -s https://api.ipify.org` from the VM; they must match. If your DNS is behind a CDN/proxy (Cloudflare's orange cloud, etc.), set it to "DNS only" or Let's Encrypt's challenge won't reach the manager.
-3. **Inbound TCP port 80** reachable from the public internet (Let's Encrypt's HTTP-01 challenge connects on 80). Check the cloud provider's security group / firewall. From your laptop: `curl -v http://manager.example.com/ --max-time 5` — `308 Permanent Redirect` from the manager is fine; a *timeout* means the firewall is blocking.
+3. **Inbound TCP port 80** reachable from the public internet (Let's Encrypt's HTTP-01 challenge connects on 80). Check the cloud provider's security group / firewall. From your laptop: `curl -v http://manager.example.com/ --max-time 5` — `308 Permanent Redirect` from the manager is fine; a *timeout* means the firewall is blocking. Before Let's Encrypt is on, nothing listens on port 80 (the listener is bound at the restart in UI step 7 below, or at the start with the env vars), so *connection refused* also means the port is reachable.
 4. An **email address** for the Let's Encrypt account (renewal failure alerts).
 
 #### Recommended — UI
@@ -428,7 +428,7 @@ Easiest for one-off installs and the only path that lets you watch ACME status l
 4. Fill in **Domain** (the FQDN you set up DNS for) and **Contact email**.
 5. Leave **Use staging environment** unticked unless you're testing the plumbing (staging certs are valid but not trusted by browsers — see [TLS deployment](/manager/tls-deployment/) for when to use it).
 6. Click **Save**.
-7. **Restart the manager once**: `sudo systemctl restart bilbycast-manager` (foreground install: Ctrl-C, then re-run `serve`). The manager from step 6 started without Let's Encrypt, so it runs no renewal loop and has no port-80 listener: the page answers that the settings are saved and that a certificate is requested once it is restarted, and the status reads **Restart needed**. At the restart the manager reads the saved settings, binds port 80 and orders the certificate.
+7. **Restart the manager once**: `sudo systemctl restart bilbycast-manager` (foreground install: Ctrl-C, then re-run `serve`). The manager you saved on in step 6 was started without Let's Encrypt (in [5. Start the manager](#5-start-the-manager)), so it runs no renewal loop and has no port-80 listener: the page answers that the settings are saved and that a certificate is requested once it is restarted, and the status reads **Restart needed**. At the restart the manager reads the saved settings, binds port 80 and orders the certificate.
 
 Status then flips to **Requesting → Active** in the UI within ~10 seconds when issuance succeeds. From here on a save on this page (a new domain, staging ↔ production) orders a certificate at once, and the new cert hot-reloads into the TLS listener — no restart, no operator action. (Up to manager v0.93.0 the first save answered *Certificate request initiated* and nothing was ordered until a restart.)
 

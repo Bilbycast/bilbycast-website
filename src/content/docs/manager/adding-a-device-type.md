@@ -59,7 +59,7 @@ Then two edits to the workspace root `bilbycast-manager/Cargo.toml` — add `"cr
 
 ## The `DeviceDriver` trait
 
-Declared in `crates/manager-core/src/drivers/mod.rs`. **Seven methods are required** — omit one and the crate does not compile — and sixteen more are default-implemented extension points you override only where your device actually does the thing.
+Declared in `crates/manager-core/src/drivers/mod.rs`. **Seven methods are required** — omit one and the crate does not compile — and twenty-one more are default-implemented extension points you override only where your device actually does the thing. One default is wrong for a gateway sidecar: `ws_protocol_version` (below).
 
 ### Required
 
@@ -91,7 +91,12 @@ All default-implemented. The right-hand column is what the manager does with you
 | `tunnel_legs` | `&[]` | Tunnel push-status updates, via `TunnelLeg::as_push_status_key()` |
 | `needs_tunnel_names` | `false` | The hub, to decide whether to pay a database lookup per stats frame |
 | `enrich_stats` | no-op | The hub, on each inbound stats message |
+| `scopes_stats_per_viewer` | `false` | The dashboard socket and `GET /api/v1/nodes/{id}/stats`, to decide whether a viewer without Manage on the node is served stats scoped by the next method. The relay's returns `true`, since one relay carries several tenants' paths |
+| `scope_stats_for_viewer` | no-op | Those two surfaces, on a copy of the cached stats for one viewer, only when the method above is `true` and the viewer lacks Manage on the node. It must fail closed: a row it cannot attribute to a path or node the viewer can see goes |
+| `redact_config` | nothing, and `0` | The hub, on every `config_response` before it is cached or served (`GET /api/v1/nodes/{id}/config`, an HA peer's `config_fetch`, a config-history snapshot), and again on config-history reads and restores. It returns how many credentials the config holds; a copy holding any is never pushed back to the device whole. Keep the default for a device whose config the manager pushes back, as it does the edge's |
+| `redact_metadata` | nothing, and `0` | The node routes (`GET /api/v1/nodes`, `GET /api/v1/nodes/{id}`, and the answers to a node edit or an ownership transfer), which show the redacted copy of `nodes.metadata` to a caller without Manage on the node |
 | `ws_commands` | derived from `supported_commands()` | Introspection metadata |
+| `ws_protocol_version` | `WS_PROTOCOL_VERSION` (`4`, the edge's count) | The hub, at every login: a node whose `auth` reports another `protocol_version` raises a Warning `compatibility` event naming the side to upgrade. The relay and Appear X drivers return `1`, and so must any driver for a gateway built on bilbycast-gateway-sdk, which sends `1` |
 | `rest_routes` | `vec![]` | **Nothing.** `DriverRegistry::all_rest_routes()` has no consumer — declaring a route here does not mount it |
 | `permissions` | `&[]` | Serialized onto the device-type metadata, plus a test asserting ids are unique across drivers. **Not** fed to the RBAC matrix — no authorization decision reads a driver permission |
 | `migrations` | `&[]` | Only a test, asserting names are unique across drivers. See the warning below |
@@ -327,7 +332,8 @@ Beyond that, keep the driver's own tests inside its crate and pure — `extract_
 
 ## Things that bite
 
-- **No protocol version bump.** New device types and new command names ride the existing `WS_PROTOCOL_VERSION` envelope, which dispatches by string with catch-all arms on both sides. Bumping it because you added a device type breaks compatibility for no reason.
+- **No protocol version bump.** New device types and new command names ride the existing WebSocket envelope, which dispatches by string with catch-all arms on both sides. `WS_PROTOCOL_VERSION` is the edge's count; never bump it because you added a device type. What your own nodes send is the next bullet.
+- **Say which protocol version your node sends.** The hub holds a node's `auth` `protocol_version` to its driver's `ws_protocol_version()` and raises a Warning `compatibility` event when they differ. The default is the edge's `WS_PROTOCOL_VERSION`; a gateway built on bilbycast-gateway-sdk sends `1`, so its driver must return `1`, or every login of every sidecar raises the event.
 - **New payload fields need `#[serde(default)]` and `Option`**, so an older node or manager on the other side still deserializes.
 - **`device_type` strings are permanent.** The moment one ships it is a database value and a bookmarked URL.
 - **`validate_payload` returns `PayloadError { field, code, message }` — but today's callers keep almost none of it.** The `flow_assembly` route surfaces `message` plus `code` (as the 422 body's `error_code`, defaulting to `invalid_assembly` when `code` is empty); the two ST 2110 routes flatten the whole error with `.map_err(|e| e.message)`. **No call site reads `field`.** Fill all three in anyway — the struct is the contract — but do not assume a dotted `field` path reaches the browser.

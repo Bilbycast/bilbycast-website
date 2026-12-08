@@ -157,7 +157,7 @@ serde_json = { workspace = true }
 
 In the workspace's root `Cargo.toml`, add `"crates/device-<device>"` to `members` and `device-<device> = { path = "crates/device-<device>" }` under `[workspace.dependencies]`.
 
-`src/lib.rs` implements `DeviceDriver`, the trait in `crates/manager-core/src/drivers/mod.rs`. All of the methods below but `ai_actions()` are required. `crates/device-appear-x/src/lib.rs` is the shipped example of a gateway-fronted device.
+`src/lib.rs` implements `DeviceDriver`, the trait in `crates/manager-core/src/drivers/mod.rs`. All of the methods below but `ai_actions()` and `ws_protocol_version()` are required, and a gateway's driver overrides `ws_protocol_version()` all the same: its default is the edge's `WS_PROTOCOL_VERSION` (4), and a gateway built on the SDK sends `1`, so with the default every login of every sidecar raises a Warning `compatibility` event. `crates/device-appear-x/src/lib.rs` is the shipped example of a gateway-fronted device.
 
 ```rust
 use manager_core::drivers::{
@@ -202,6 +202,12 @@ impl DeviceDriver for MyDeviceDriver {
     fn ai_actions(&self) -> Vec<AiActionDescriptor> {
         // Worked examples of your write commands for the AI assistant:
         // a prompt description and the {"command", "args"} params for each.
+    }
+
+    fn ws_protocol_version(&self) -> u32 {
+        // The protocol version your gateway sends at its auth: the SDK's
+        // GATEWAY_WS_PROTOCOL_VERSION.
+        1
     }
 }
 ```

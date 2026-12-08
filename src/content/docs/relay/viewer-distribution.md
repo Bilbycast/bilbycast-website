@@ -502,6 +502,35 @@ streams — main plus proxy — plus thumbnails. A 60-minute window on a 9.3 Mbi
 main and a 3.1 Mbit/s proxy is about 5.6 GB per concurrent session, and
 `origin_min_free_bytes` needs its 5 GiB underneath all of them.
 
+## When the relay stops
+
+On SIGTERM (systemd's stop) or SIGINT a relay after v0.21.0 closes what its
+distribution holds before the process exits, within the same 2 s bound as its
+tunnels ([Stopping](/relay/architecture/#stopping)):
+
+- every WHEP viewer, WHIP publisher and cascade pull is sent an RTCP BYE and a
+  DTLS close_notify: a player or a publisher ends its session at once and comes
+  back by its own back-off (the `/watch` player after its first 1 s), and a
+  cascade's upstream relay frees the pull's slot at once;
+- every QUIC ES ingest connection is closed with `CLOSE_SHUTTING_DOWN` (2) and
+  the reason `relay shutting down`, as an edge's tunnel connection is;
+- the HTTP listener stops accepting and answers the requests it has.
+
+The stop is not a failure: it raises no `Viewer-distribution subsystem stopped`
+Critical. When distribution stops on its own while the relay runs, its ES
+ingest connections are closed with code 0 and the reason
+`distribution stopped` instead, since it is not coming back until the relay is
+restarted. Up to v0.21.0 the relay left all of it to the process's exit:
+players and publishers found out when ICE gave up on the relay, about 30 s
+later, a cascade's upstream held the pull's slot as long, and an ES ingest
+waited out its 25 s idle timeout.
+
+A relay that is killed (SIGKILL, the OOM killer, a crash) closes nothing, and
+its WebRTC peers find out when ICE gives up, as before. A QUIC ES ingest client
+finds out sooner from a relay that has a node secret: the restarted relay
+answers its next packet with a stateless reset
+([A relay that did not stop](/relay/architecture/#a-relay-that-did-not-stop)).
+
 ## Scaling to large audiences
 
 A single relay serves roughly **hundreds to low-thousands** of concurrent WHEP

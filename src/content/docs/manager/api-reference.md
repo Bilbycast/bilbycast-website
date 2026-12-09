@@ -260,7 +260,7 @@ A **DVR session** ties a source to the edge that produces its CMAF renditions, t
 | PATCH / DELETE | `/api/v1/dvr/portal-users/{id}` | `PATCH` `{email, display_name}` replaces both — an absent field is a cleared one, and the username cannot be changed. A SuperAdmin settles a username whose groups disagree on its email by adding `settle_email: true`. `DELETE` removes the login; when it was the username's last, the portal is told to remove the Authelia account it created — or to replace it, if the username is given out again first |
 | POST   | `/api/v1/dvr/portal-users/{id}/password-link` | Queue a set-your-password email. `202`, because what is accepted is the request, not the email: the portal collects it on its next sync and has Authelia send it, and it is offered to the portal for 24 hours |
 | PUT    | `/api/v1/dvr/portal-users/{id}/entitlements` | Replace the set of sessions that login may watch (`{session_ids}`, at most 256 — `400 too_many_sessions` beyond). A replace, not a merge, because the operator is looking at a checklist — but only within the caller's write scope: an entitlement to a session the caller cannot administer is carried over rather than dropped |
-| GET / POST / DELETE | `/api/v1/dvr/portal-service-token` | Whether a portal token is configured, mint a replacement, or clear it. **SuperAdmin** — the token is not group-scoped, and its value is shown once and never displayed again. Rotating it takes the portal, and its account sync, down until the new value is deployed |
+| GET / POST / DELETE | `/api/v1/dvr/portal-service-token` | Whether a portal token is configured, mint a replacement, or clear it. **SuperAdmin** — the token is not group-scoped, and its value is shown once and never displayed again: the manager keeps only its SHA-256, and `GET /api/v1/settings` lists neither that nor the clear value releases up to v0.93.0 kept (and served there), which `PUT /api/v1/settings` refuses to set. Rotating it takes the portal, and its account sync, down until the new value is deployed |
 
 Authority follows the multiviewer split: creating and deleting a session is **Admin** in its owner group because it commits a node's disk, while activating, stopping and scheduling one is **Operator** — the people who start and stop a recording are not administrators. Grants are Admin. Any member of a group may list its portal logins, but adding, editing, removing them, setting their feeds and sending password links is **Admin** of the login's group — and setting feeds needs Admin of each session ticked too. Once a username is a login in more than one group, only a **SuperAdmin** can change its email, which then changes on every group's login. A login the caller cannot administer answers `404`, the same as one that does not exist.
 
@@ -432,8 +432,8 @@ Mutating endpoints require the Operator role and the usual CSRF + node-access ch
 
 | Method | Path                        | Description                        |
 |--------|-----------------------------|------------------------------------|
-| GET    | `/api/v1/events`            | List events (supports pagination)  |
-| POST   | `/api/v1/events/{id}/ack`   | Acknowledge an event               |
+| GET    | `/api/v1/events`            | List events (supports pagination). A platform event — one the manager raised about itself (ACME renewal, an instance's upgrade drain, an HA licence shutdown) — has `"node_id": null` and no group, and is listed to a SuperAdmin viewing all groups only |
+| POST   | `/api/v1/events/{id}/ack`   | Acknowledge an event: `Operate` on its node, or SuperAdmin for a platform event (`403` otherwise) |
 | GET    | `/api/v1/events/count`      | Get unacknowledged event count     |
 
 ---

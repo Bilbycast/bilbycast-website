@@ -42,7 +42,7 @@ A forwarder relay listens on three ports; a `-distribution` build binds two more
 |------|----------|--------|---------|
 | **4433** | UDP (QUIC / TLS 1.3) | Every edge that pairs through this relay | QUIC tunnel data plane. Override with `--quic-addr`. |
 | **4434** | UDP (plain) | Every edge using a native SRT/RIST or bond-leg tunnel through this relay | Native-UDP carrier data plane (on by default). Override with `--udp-relay-addrs`; disable with `--no-udp-relay`. |
-| **4480** | TCP (HTTP) | Manager host, your monitoring host | REST stats + `/health`. Optional — close it if you don't query stats remotely. Override with `--api-addr`. |
+| **4480** | TCP (HTTP) | Your monitoring host | REST stats + `/health`. The manager reads none of it — it gets the same data over its own link. Optional — close it if you don't query stats remotely. Override with `--api-addr`. Without an `api_token`, the tunnel, native-UDP session and edge listings answer only on the relay's own host ([REST API authentication](/relay/api-reference/#authentication)). |
 | **4485** | TCP (HTTP) | Browser viewers, via your TLS terminator | `-distribution` builds only. WHEP/WHIP signalling, the `/watch` + `/dvr` player pages, the `/origin` LL-HLS/CMAF surface and `/distribution/health`. Not covered by `api_token` — see [Relay security, layer 6](/relay/security/). Override with `distribution.http_addrs`. |
 | **4486** | UDP (QUIC) | Edges publishing viewer streams to this relay | `-distribution` builds only. Elementary-stream ingest. Override with `distribution.ingest_addrs`. |
 
@@ -77,6 +77,8 @@ curl -fsSL https://github.com/Bilbycast/bilbycast-relay/releases/latest/download
 ```
 
 Other flags: `--quic-addr`, `--api-addr`, `--channel` (`stable` | `nightly` | `beta`), `--variant` (`distribution` | `default`), `--with-portal <manager-base-url>`, `--player-origin <relay-origin>`, and `--upgrade-installer` (refresh the unit + script, leave config untouched). With no flags at all it installs a standalone relay with defaults.
+
+**Without `--api-token` the installer generates one** (64 random hex characters), writes it to `/etc/bilbycast/relay.json` as `api_token` and says so; read it back with `sudo jq -r .api_token /etc/bilbycast/relay.json`. Every REST route but `/health` wants it ([REST API authentication](/relay/api-reference/#authentication)). `--upgrade-installer` keeps an existing `relay.json` as it is and, when that file has no `api_token`, says so once the relay is healthy, with a command that makes one.
 
 **It installs the `distribution` artefact unless you pass `--variant default`** — see [Forwarder or distribution build?](#forwarder-or-distribution-build) above for what that binds and what it stores.
 
@@ -169,6 +171,8 @@ Next to the relay binary, write `relay.json` (replace `REPLACE_WITH_YOUR_MANAGER
   }
 }
 ```
+
+This file has no `api_token`, so the relay says so at startup (Warning `relay_api_token_unset`) and answers the tunnel, native-UDP session and edge listings only on its own host. To read them from elsewhere add `"api_token"`, 32–128 characters — `od -An -N32 -tx1 /dev/urandom | tr -d ' \n'` makes one of 64 hex characters ([REST API authentication](/relay/api-reference/#authentication)).
 
 `public_quic_addr` is the address edges will dial — see [Bind address vs advertised address](#bind-address-vs-advertised-address) above. Prefer a DNS name (e.g. `relay.example.com:4433`) over a raw IP. If the relay shares a host with the manager (typical for small deployments on a single cloud instance), neither the manager nor the relay can discover this from the WS connection alone — you have to set it explicitly. Unspecified values (`0.0.0.0:4433`, `[::]:4433`) are rejected at config load.
 
@@ -353,6 +357,8 @@ sudo ./upgrade-relay.sh --target-version 0.7.0  # pin to a specific tag
 ```
 
 The opaque forwarder is stateless — a restart drops connected edges, which all reconnect automatically. A relay after v0.21.0 closes each edge's QUIC connection as it stops, saying so, and exits within 2 s, so edges are back within a second or two of its return, and an edge after v0.118.0 moves a two-relay tunnel to the other relay at once ([Stopping](/relay/architecture/#stopping)); up to v0.21.0 they waited out their 25 s idle timeout. Upgrade both edges of a two-relay tunnel together: while only one is after v0.118.0, a restart of the relay the tunnel is on splits it for about 10 s. A relay after v0.21.0 that has registered (it holds a node secret) and is killed or crashes resets each edge's connection at the edge's next packet once it is back, so the edges return at once then too ([A relay that did not stop](/relay/architecture/#a-relay-that-did-not-stop)). With `require_bind_auth: true` an edge is back before the manager has re-sent its bind token, and a relay after v0.21.0 with a manager holds the bind until the token comes (until 30 s after the relay authenticates with the manager, or 60 s after its start while it has not) and answers it then, so every edge release comes back, one up to v0.117.0, which does not read a refusal, included ([Binds held for their tokens](/relay/architecture/#binds-held-for-their-tokens)). Upgrade the manager before a strict relay with several hundred tunnels far from it: a manager up to v0.93.0 re-sends the tokens one at a time, and about 500 tunnels at a 50 ms round trip fill the 30 s. For zero-disruption forwarder upgrades, run multiple relay instances behind a load balancer and roll through them one at a time. That does nothing for viewers on a `-distribution` relay: a relay after v0.21.0 closes their WHEP sessions as it stops (an RTCP BYE and a DTLS close_notify), and a player comes back by its own back-off once the relay is back, where up to v0.21.0 the sessions ended with the process (the on-disk DVR window is adopted back on start, so the playable depth survives the bounce). Pass `--help` for every flag, including `--service`, `--binary-path`, `--health-url`, `--health-timeout`, `--no-rollback`, `--no-verify-cosign` (for air-gapped boxes that can't install cosign), `--channel` (`stable` | `nightly` | `beta`) and `--variant` (`auto` | `distribution` | `default`).
+
+The script writes nothing to `relay.json`. When that file has no `api_token` it says so once the new binary is healthy, with a command that makes one: a relay after v0.21.0 answers its tunnel, native-UDP session and edge listings only on its own host without one ([REST API authentication](/relay/api-reference/#authentication)).
 
 `--variant` defaults to `auto`, which inspects the installed binary and keeps the relay on the build it is already running — so an upgrade can't silently swap a distribution relay for the lean forwarder and take its viewers off air. Name a variant explicitly only when you actually want to move between the two.
 

@@ -25,7 +25,17 @@ When `api_token` is configured, every endpoint **except `/health`** requires:
 Authorization: Bearer <token>
 ```
 
-When unset, every endpoint is open. The relay does constant-time comparison so an invalid token can't be discovered by timing the `401` response.
+from any caller, the relay's own host included (`401` without it). `install-relay.sh` generates one, 64 random hex characters, unless `--api-token` gives one.
+
+When it is unset:
+
+- A caller **on the relay's host** — a loopback peer (`127.0.0.0/8`, `::1`) whose request carries none of `Forwarded`, `X-Forwarded-For` or `X-Real-IP` — reads every `GET`.
+- **Any other caller** gets only what names no tunnel and no edge: `/health`, `GET /api/v1/stats`, and `GET /metrics` without its per-tunnel series. `GET /api/v1/tunnels`, `/api/v1/udp-sessions` and `/api/v1/edges` refuse it with `403`, because a tunnel id is what a bind or a native-UDP `Register` names and an edge's address is where its media goes. Up to v0.21.0 they answered anyone who reached the port.
+- The two `DELETE` teardown routes refuse (`403`) wherever the caller is.
+
+A reverse proxy on the relay's host connects from loopback for every caller it serves: one that sets a forwarding header is not taken for a local caller, but one that sets none makes everyone it serves local, so put an `api_token` on a relay behind one. A relay with no `api_token` whose API listens beyond loopback (the default `0.0.0.0:4480` / `[::]:4480`) says so at startup in a warning and a Warning `relay_api_token_unset` event; one whose API listens on loopback alone logs a warning and raises no event. The manager reads none of these routes — it gets the same data over its own link — so a managed relay loses nothing by having a token.
+
+The relay does constant-time comparison so an invalid token can't be discovered by timing the `401` response.
 
 ## Endpoints
 
@@ -59,7 +69,7 @@ A tunnel is **active** when both legs (ingress + egress) are bound. **Total** co
 
 ### `GET /metrics`
 
-Prometheus exposition format. Auth-gated when `api_token` is set.
+Prometheus exposition format. Auth-gated when `api_token` is set. Without one it answers anyone, and leaves the per-tunnel series (`bilbycast_relay_tunnel_*`, labelled `tunnel_id`) out for a caller off the relay's host.
 
 ```bash
 curl -H "Authorization: Bearer <token>" \
@@ -111,7 +121,7 @@ curl -H "Authorization: Bearer <token>" \
 
 ### `GET /api/v1/tunnels`
 
-Per-tunnel state. Auth-gated.
+Per-tunnel state, with each edge's post-NAT address. Auth-gated; with no `api_token`, answered only on the relay's host (`403` elsewhere).
 
 ```bash
 curl -H "Authorization: Bearer <token>" \
@@ -148,7 +158,7 @@ The counters are nested under `stats`, not flat on the tunnel object. `protocol`
 
 ### `GET /api/v1/edges`
 
-Connected edge nodes. Auth-gated.
+Connected edge nodes and their addresses. Auth-gated; with no `api_token`, answered only on the relay's host (`403` elsewhere).
 
 ```bash
 curl -H "Authorization: Bearer <token>" \
@@ -170,7 +180,7 @@ curl -H "Authorization: Bearer <token>" \
 
 ### `GET /api/v1/udp-sessions`
 
-Per-session state for the **native plain-UDP data plane** (native SRT/RIST over relay and individual bond legs carried on the `:4434` carrier). Auth-gated.
+Per-session state for the **native plain-UDP data plane** (native SRT/RIST over relay and individual bond legs carried on the `:4434` carrier), with each edge's post-NAT address. Auth-gated; with no `api_token`, answered only on the relay's host (`403` elsewhere).
 
 ```bash
 curl -H "Authorization: Bearer <token>" \

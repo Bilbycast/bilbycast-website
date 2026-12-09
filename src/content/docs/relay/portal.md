@@ -470,6 +470,7 @@ under **DVR Sessions → Portal logins → Generate a token**.
 | Who may mint it | Super admin only — the credential is not group-scoped, so its holder can ask about any username in any group. |
 | How it is produced | Generated, never typed. An operator asked to invent a machine credential invents a weak one. |
 | Visibility | Shown once, in the response. The status endpoint reports only whether one is *configured*; the audit row records the rotation, never the value. |
+| Storage | From manager v0.94.0 the manager keeps only the token's SHA-256 and compares the portal's bearer with it, so a database dump does not hold the token and no settings read returns it. Up to v0.93.0 it was a clear settings row that `GET /api/v1/settings` returned; an upgraded manager goes on accepting that row until every live instance runs v0.94.0 or later, then replaces it with its digest. The portal needs no change either way. |
 | Rotating | Replaces the live one. The portal stops working until the new value is deployed: the manager answers the portal `401`, the portal turns any refusal into `502`, and every viewer sees **Cannot reach the manager right now** — a message about the manager, with nothing to say it is the portal's credential. Account sync stops too. So rotate deliberately. |
 | Clearing | Turns the portal off outright, leaving no live credential behind. |
 | None configured | The manager refuses every portal request. A manager never set up for a portal must not answer entitlement questions for whoever asks. |

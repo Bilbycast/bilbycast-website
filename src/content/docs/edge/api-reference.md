@@ -1102,7 +1102,7 @@ Retrieve aggregated system-wide and per-flow statistics. Running flows include l
 | `packets_sent` | integer | Total packets sent. On a SMPTE 2022-7 SRT output, which sends every packet on both legs, each is counted once: by leg 1 while it is connected, else by leg 2, so a pair carried by leg 2 alone still counts. Around a handoff a few packets can be counted twice or not at all, bounded by the legs' queues (stats only) |
 | `bytes_sent` | integer | Total bytes sent, counted as `packets_sent` is |
 | `bitrate_bps` | integer | Current bitrate in bits/sec |
-| `packets_dropped` | integer | Packets dropped (channel full) |
+| `packets_dropped` | integer | Packets the output dropped rather than sent: broadcast-channel lag, a full send queue, what an output `delay` buffer drops past its 64 MiB bound (Warning `output_delay_overflow`, see [Output delay](/edge/supported-protocols/#output-delay-path-synchronisation)), and causes particular to the output type |
 | `fec_packets_sent` | integer | FEC packets generated: one per column and per row of the matrix (columns and rows 0-7 only, no row FEC when `columns` is 1, and none for a column or row holding a sequence number never sent or datagrams of mixed sizes) |
 | `wire_pacing_tier` | string | Active wire-pacing release tier — `"so_txtime"`, `"clock_nanosleep_fifo"`, or `"clock_nanosleep"`. Set once at output startup. Default is `"clock_nanosleep_fifo"`; the SO_TXTIME tier activates only when `BILBYCAST_ENABLE_TXTIME=1` is set on the edge process AND the kernel accepts the setsockopt (requires `CAP_NET_ADMIN`). See [Wire-Time Precision](/edge/wire-pacing/). Absent on outputs that don't own a UDP socket directly (SRT, RIST, RTMP, HLS, CMAF, WebRTC). |
 | `wire_pacing_late` | integer | Datagrams the kernel rejected as late on the SO_TXTIME path (target tx time landed in the past — `EOVERFLOW`). Always 0 on userspace-sleep release paths (no errqueue). |
@@ -1223,7 +1223,7 @@ A secret the body **names** is set, validated like any field — `server.auth` a
 
 `server.auth` and `server.tls` take effect at the next restart, since the router reads them once. A body that names `setup_token` — a value or `null` — is refused: the node mints that token itself (set `setup_enabled: true` to re-open the setup wizard).
 
-A tunnel the body adds or changes is validated as [`POST /api/v1/tunnels`](#post-apiv1tunnels) validates it, and a direct tunnel must hold its `tunnel_psk` (that route refuses one without it when it starts the tunnel; a `PUT` starts none). A tunnel the body leaves as it runs is not checked again.
+A tunnel the body adds or changes is validated as [`POST /api/v1/tunnels`](#post-apiv1tunnels) validates it, a direct tunnel without its `tunnel_psk` included. A tunnel the body leaves as it runs is not checked again.
 
 **Response (200):**
 
@@ -1524,6 +1524,10 @@ Create a new IP tunnel. The tunnel configuration is validated before creation.
 
 `relay_addrs` is an ordered list (primary first, optional backup second). A single-relay tunnel uses a one-element list. The legacy single-field `"relay_addr": "host:port"` form is still accepted and migrated automatically.
 
+**Replacing a tunnel.** A body whose `id` names a tunnel the node holds replaces it: the running tunnel is torn down and the new definition started. Each of that tunnel's secrets — `tunnel_encryption_key`, `tunnel_bind_secret`, `tunnel_psk`, `tls_cert_pem`, `tls_key_pem` — that the body leaves out, as `GET /api/v1/config` does, or sends `null`, is kept, so a tunnel taken from `GET`, edited and posted back runs with the secrets it had. To remove one, use `PUT /api/v1/config` with that key `null`, or delete the tunnel and create it again.
+
+The body is validated after that, before the running tunnel is touched: a relay tunnel with no `tunnel_encryption_key`, or a direct tunnel left with no `tunnel_psk` (a new one, or one replacing a tunnel that holds none, such as a relay tunnel), is refused 400 (`Tunnel '<id>': tunnel_psk is required for direct mode`). The manager's `create_tunnel` command does the same, acking the refusal with `error_code: "validation_error"`. Up to v0.118.0 the PSK was checked only when the tunnel started, after the running one had been torn down, so such a request left the tunnel down (and `config.json` naming the old definition) until the next restart.
+
 **Response (201 Created):**
 
 ```json
@@ -1700,10 +1704,10 @@ All API errors return a JSON body with `"success": false` and an `"error"` messa
 | PUT | `/api/v1/flows/{flow_id}/assembly` | Yes | admin | Hot-swap PID-bus assembly plan |
 | POST | `/api/v1/flows/{flow_id}/outputs` | Yes | admin | Add output to flow |
 | DELETE | `/api/v1/flows/{flow_id}/outputs/{output_id}` | Yes | admin | Remove output from flow |
-| POST | `/api/v1/flows/{flow_id}/whip` | Yes | any | WHIP: Accept WebRTC publisher (SDP offer → answer) |
-| DELETE | `/api/v1/flows/{flow_id}/whip/{session_id}` | Yes | any | WHIP: Disconnect publisher |
-| POST | `/api/v1/flows/{flow_id}/whep` | Yes | any | WHEP: Accept WebRTC viewer (SDP offer → answer) |
-| DELETE | `/api/v1/flows/{flow_id}/whep/{session_id}` | Yes | any | WHEP: Disconnect viewer |
+| POST | `/api/v1/flows/{flow_id}/whip` | Per flow | any | WHIP: Accept WebRTC publisher (SDP offer → answer) |
+| DELETE | `/api/v1/flows/{flow_id}/whip/{session_id}` | Per flow | any | WHIP: Disconnect publisher |
+| POST | `/api/v1/flows/{flow_id}/whep` | Per flow | any | WHEP: Accept WebRTC viewer (SDP offer → answer) |
+| DELETE | `/api/v1/flows/{flow_id}/whep/{session_id}` | Per flow | any | WHEP: Disconnect viewer |
 | GET | `/api/v1/tunnels` | Yes | any | List all tunnels |
 | GET | `/api/v1/tunnels/{id}` | Yes | any | Get tunnel status |
 | POST | `/api/v1/tunnels` | Yes | admin | Create tunnel |
@@ -1749,7 +1753,7 @@ All API errors return a JSON body with `"success": false` and an `"error"` messa
 
 The `admin` role is enforced twice on `/api/v1`: by a router layer that refuses every method other than `GET` / `HEAD` / `OPTIONS` to any other role, whichever route it reaches, and by the `RequireAdmin` extractor each write handler takes. NMOS and the WHIP/WHEP routes sit on routers of their own, outside that layer. A `monitor` token sending a method a path does not route gets 403 rather than 405. With auth off neither check applies, so the role distinction exists only on auth-enabled nodes. Up to and including v0.116.0 the extractor was the only check, and `POST /api/v1/tunnels`, `DELETE /api/v1/tunnels/{id}` and `PUT /api/v1/ptp` did not take it.
 
-The four WHIP/WHEP rows exist only on a binary built with the default-on `webrtc` Cargo feature; on a `--no-default-features` build the routes are not registered at all. They sit behind the same JWT middleware as every other protected route but enforce no role of their own. The only per-endpoint gate is the optional per-flow `bearer_token` on the WHIP input / WHEP output config, and it covers the two **POST** signalling routes alone: when it is set, the offer handler compares it against the request's `Authorization: Bearer` value and returns 401 on a mismatch; when it is unset there is no per-flow gate, so any valid node JWT — or any caller at all on an auth-disabled node — can open a session. The two `DELETE` teardown routes check no bearer token in any configuration.
+The four WHIP/WHEP rows exist only on a binary built with the default-on `webrtc` Cargo feature; on a `--no-default-features` build the routes are not registered at all. They enforce no role, and their auth is per flow. When the flow's WHIP input (for `/whip`) or WHEP output (for `/whep`) carries a `bearer_token`, the offer and the session `DELETE` alike take `Authorization: Bearer <that token>` and nothing else — no node JWT is needed beside it, and a JWT in its place is refused 401 with an empty body, whether `server.auth` is on or off. When it carries none, the node's rule applies: a valid JWT of any role with auth on, anyone with auth off. A `DELETE` on `/whip/{session_id}` ends only a WHIP session, and one on `/whep/{session_id}` only a WHEP session. Up to v0.118.0 the JWT was required whatever the flow carried, so a flow with its own token could not be used on an auth-enabled node, and the two `DELETE` routes checked no per-flow token.
 
 ## NMOS IS-04 / IS-05 / IS-08 (Phase 1)
 

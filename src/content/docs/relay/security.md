@@ -87,18 +87,20 @@ To close the window itself, either:
 
 The relay exposes a small REST API for stats and topology inspection:
 
-| Endpoint | Auth required (when `api_token` is set) |
-|---|---|
-| `GET /health` | No — always public |
-| `GET /metrics` | Yes |
-| `GET /api/v1/tunnels` | Yes |
-| `GET /api/v1/udp-sessions` | Yes |
-| `GET /api/v1/edges` | Yes |
-| `GET /api/v1/stats` | Yes |
-| `DELETE /api/v1/tunnels/{id}` | **Fail-closed** — `403` unless `api_token` is set |
-| `DELETE /api/v1/udp-sessions/{id}` | **Fail-closed** — `403` unless `api_token` is set |
+| Endpoint | With `api_token` set | With no `api_token` |
+|---|---|---|
+| `GET /health` | Public | Public |
+| `GET /metrics` | Token | Anyone; the per-tunnel series only on the relay's host |
+| `GET /api/v1/tunnels` | Token | The relay's host only (`403` elsewhere) |
+| `GET /api/v1/udp-sessions` | Token | The relay's host only (`403` elsewhere) |
+| `GET /api/v1/edges` | Token | The relay's host only (`403` elsewhere) |
+| `GET /api/v1/stats` | Token | Anyone |
+| `DELETE /api/v1/tunnels/{id}` | Token | **Fail-closed** — `403` |
+| `DELETE /api/v1/udp-sessions/{id}` | Token | **Fail-closed** — `403` |
 
-The read-only `GET` endpoints stay open-by-default for backwards compatibility when `api_token` is unset. The two `DELETE` teardown routes are the exception: they are **fail-closed**, refusing with `403` unless `api_token` is configured, so a destructive route is never reachable unauthenticated.
+With `api_token` set, "Token" means every caller, the relay's own host included, presents it (`401` without it). With none, a caller **on the relay's host** — a loopback peer (`127.0.0.0/8`, `::1`) whose request carries none of `Forwarded`, `X-Forwarded-For` or `X-Real-IP` — reads every `GET`, and any other caller gets only what names no tunnel and no edge: a tunnel id is what a bind or a native-UDP `Register` names, and an edge's address is where its media goes. Up to v0.21.0 every `GET` answered anyone who reached the port. The two `DELETE` teardown routes are **fail-closed** either way, refusing with `403` unless `api_token` is configured, so a destructive route is never reachable unauthenticated.
+
+A reverse proxy on the relay's host connects from loopback for every caller it serves. One that sets a forwarding header is not taken for a local caller, but one that sets none makes everyone it serves local, so put an `api_token` on a relay behind one.
 
 To enable token auth, set `api_token` in the relay config to a 32–128 character string:
 
@@ -108,7 +110,7 @@ api_token = "f3a6b8c1d4e7..."
 
 Clients must then send `Authorization: Bearer <token>` on every request to a non-`/health` endpoint. The token is checked with constant-time comparison.
 
-If `api_token` is unset, all endpoints are open and the relay logs a startup warning. This is permitted for development and isolated networks but not recommended for anything reachable from the public internet.
+`install-relay.sh` generates an `api_token` (64 random hex characters) unless `--api-token` gives one, writes it to `/etc/bilbycast/relay.json` and says so; `sudo jq -r .api_token /etc/bilbycast/relay.json` reads it back. A relay with no `api_token` whose API listens beyond loopback (the default `0.0.0.0:4480` / `[::]:4480`) says so at startup in a warning and a Warning `relay_api_token_unset` event; one whose API listens on loopback alone logs a warning and raises no event. The manager reads none of these routes — it gets the same data over its own link — so a managed relay loses nothing by having a token.
 
 ## Layer 5 — Manager WebSocket
 

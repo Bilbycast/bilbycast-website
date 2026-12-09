@@ -111,10 +111,11 @@ The `flow_id` field contains the tunnel UUID for all tunnel events.
 
 | Severity | Message | Trigger |
 |----------|---------|---------|
+| warning | REST API has no api_token: its tunnel and edge listings answer only on the relay's host | Emitted **once at startup** when no `api_token` is configured and at least one REST API address is not loopback (the default `0.0.0.0:4480` / `[::]:4480` included). Callers off the relay's host get `/health`, `/api/v1/stats` and `/metrics` without its per-tunnel series, and are refused (`403`) the tunnel, native-UDP session and edge listings; up to v0.21.0 those answered anyone who reached the port. Set `api_token` (32–128 characters) to read them from elsewhere; `install-relay.sh` generates one unless `--api-token` gives one. Details: `{ error_code: "relay_api_token_unset", api_addrs }`, the addresses beyond loopback. A relay with no `api_token` whose API listens on loopback alone raises no event; it logs a warning at startup that every process on the host reads the listings, as does everyone a reverse proxy there serves when it sets no `Forwarded`, `X-Forwarded-For` or `X-Real-IP` header. See [REST API authentication](/relay/api-reference/#authentication) |
 | info | Secret rotated successfully | rotate_secret command completed |
 | warning | Credential persistence failed: {error} | The config file could not be written to save a node secret around a rotation (the `rotate_secret` itself, putting the previous secret back when its acknowledgement could not be sent, or saving the one the manager accepted at the next authentication); `{error}` reads `cannot write {path}: {reason}`. A failed write leaves the file as it was: where its directory takes new files the relay writes a temporary file beside it and renames it over, and where it does not (the packaged `/etc/bilbycast`, which is root's) — or the kernel refuses the rename, as for a `relay.json` bind-mounted on its own into a container — it sets aside the room the new contents need before overwriting the file in place, so a full disk, a quota or the file-size limit fails before a byte changes. An I/O error or a power loss part-way through an in-place overwrite can still damage it; up to v0.21.0 any failed write could leave the file cut short, and the relay would not start until it was repaired. On `rotate_secret` the rotation is **refused** (`success: false`), so the manager keeps the old secret and the relay goes on presenting it |
 
-**Source**: `src/manager/client.rs`
+**Source**: `src/manager/client.rs`, `src/main.rs` (`relay_api_token_unset`)
 
 ---
 
@@ -156,11 +157,11 @@ These are generated server-side in `bilbycast-manager/crates/manager-server/src/
 |----------|-------|-------------|
 | `edge` | 6 | Edge QUIC connection lifecycle (with structured details), incl. per-IP DoS cap and QUIC accept failures |
 | `tunnel` | 13 | Tunnel state changes, authentication, lifecycle (waiting, unbound), a side taken back by the edge that showed its token (both planes), per-connection DoS cap, native plain-UDP register rejections (invalid token + per-IP session cap + implausible source address), live-slot takeover refusals, and the startup posture warning |
-| `manager` | 6 | Manager connection and credential management |
+| `manager` | 7 | Manager connection and credential management, and the REST API's startup warning when it has no `api_token` |
 | `distribution` | 7 | Viewer-distribution ingest lifecycle, per-IP viewer cap, the WHEP media source-pin drop, a spent clip-export allowance, and clip deletes (only on `viewer-distribution` builds) |
-| **Total** | **32** | |
+| **Total** | **33** | |
 
-The always-compiled `edge`, `tunnel`, and `manager` categories account for 25 events. The `distribution` category (7 events) is present only when the relay is built with the optional `viewer-distribution` role.
+The always-compiled `edge`, `tunnel`, and `manager` categories account for 26 events. The `distribution` category (7 events) is present only when the relay is built with the optional `viewer-distribution` role.
 
 Three of these — the per-IP connection cap (`edge`), the per-connection tunnel-bind cap (`tunnel`), and the native-UDP per-IP session cap (`tunnel`) — carry the structured `error_code: "relay_dos_suspect"` in their `details`. This is the identifier the security-hardening guidance tells operators to monitor for DoS-cap rejections.
 
@@ -169,7 +170,7 @@ Three of these — the per-IP connection cap (`edge`), the per-connection tunnel
 | Severity | Count | Description |
 |----------|-------|-------------|
 | critical | 1 | Manager authentication failure |
-| warning | 20 | Disconnects, bind rejections, sides taken back by the edge that showed their token, protocol mismatches, QUIC accept failures, persistence failures, DoS-cap rejections (per-IP + per-connection + native-UDP session cap), native-UDP token rejections, implausible source addresses, live-slot takeover refusals, the unauthenticated-native-plane posture warning, per-IP viewer cap, WHEP source-pin drops, a spent clip-export allowance |
+| warning | 21 | Disconnects, bind rejections, sides taken back by the edge that showed their token, protocol mismatches, QUIC accept failures, persistence failures, DoS-cap rejections (per-IP + per-connection + native-UDP session cap), native-UDP token rejections, implausible source addresses, live-slot takeover refusals, the unauthenticated-native-plane posture warning, the REST API without an `api_token`, per-IP viewer cap, WHEP source-pin drops, a spent clip-export allowance |
 | info | 11 | Connections, tunnel activation/waiting/unbound, secret rotation, distribution ingest lifecycle, clip deletes |
 
-The always-compiled event surface (excluding the optional `distribution` category) tallies 25: critical=1, warning=17, info=7.
+The always-compiled event surface (excluding the optional `distribution` category) tallies 26: critical=1, warning=18, info=7.

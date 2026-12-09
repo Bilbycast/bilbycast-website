@@ -473,7 +473,7 @@ One edge has a public IP. Direct QUIC connection between edges — no relay need
 | `tunnel_bind_secret` | string | No | `null` | HMAC-SHA256 bind authentication secret. Hex-encoded, exactly 64 chars. Proves authorization to bind on the relay. **Stored in `secrets.json`.** |
 | `peer_addr` | string | Direct egress | `null` | Remote peer QUIC address (e.g. `"203.0.113.50:4433"`). Required for direct mode, egress direction. |
 | `direct_listen_addr` | string | Direct ingress | `null` | QUIC listen address (e.g. `"0.0.0.0:4433"`). Required for direct mode, ingress direction. |
-| `tunnel_psk` | string | No | `null` | Pre-shared key for direct mode authentication. Hex-encoded, 64 chars. Both edges must share the same PSK. **Stored in `secrets.json`.** |
+| `tunnel_psk` | string | Direct mode | `null` | Pre-shared key for direct mode HMAC-SHA256 authentication. Any string up to 256 characters (the manager mints 64 hex characters). Both edges must share the same PSK. Required to start a direct tunnel: `POST /api/v1/tunnels` and the manager's `create_tunnel` refuse a direct tunnel without one, unless it replaces a tunnel of the same `id` that holds one — a create keeps each of the replaced tunnel's secrets (this PSK, `tunnel_encryption_key`, `tunnel_bind_secret`, `tls_cert_pem`, `tls_key_pem`) that it leaves out, as `GET /api/v1/config` does, or sends `null`. **Stored in `secrets.json`.** |
 | `tls_cert_pem` | string | No | Auto-generated | TLS certificate PEM for direct mode listener. Auto-generated if absent. **Stored in `secrets.json`.** |
 | `tls_key_pem` | string | No | Auto-generated | TLS private key PEM for direct mode listener. **Stored in `secrets.json`.** |
 
@@ -485,7 +485,7 @@ One edge has a public IP. Direct QUIC connection between edges — no relay need
 - `tunnel_bind_secret` must be exactly 64 hex characters if present.
 - `peer_addr` required for direct mode egress.
 - `direct_listen_addr` required for direct mode ingress.
-- `tunnel_psk` must be exactly 64 hex characters if present.
+- `tunnel_psk` is at most 256 characters. A direct tunnel needs one to start. `POST /api/v1/tunnels` and `create_tunnel` refuse a direct tunnel left without one once the secrets of any tunnel it replaces have been kept, and `PUT /api/v1/config` and the manager's `update_config` refuse each direct tunnel they add or change without one. Load does not, so a node whose config holds such a tunnel still starts (and the tunnel does not). Up to v0.118.0 the create routes checked the PSK only as the tunnel started, after tearing down the tunnel it replaced.
 - All address fields must be valid socket addresses.
 
 ### Redundant Relay Failover
@@ -880,12 +880,12 @@ Accepts WebRTC contributions from publishers (OBS, browsers) via the WHIP protoc
 }
 ```
 
-Publishers POST an SDP offer to `/api/v1/flows/{flow_id}/whip` and receive an SDP answer. The Bearer token (if configured) must be included in the `Authorization` header.
+Publishers POST an SDP offer to `/api/v1/flows/{flow_id}/whip` and receive an SDP answer. The Bearer token (if configured) must be included in the `Authorization` header, on the offer and on the session `DELETE` alike; it stands in for the node's JWT rather than beside it, so a publisher on an auth-enabled node sends the flow's token alone.
 
 | Field | Type | Required | Default | Description |
 |-------|------|----------|---------|-------------|
 | `type` | string | Yes | - | Must be `"webrtc"`. |
-| `bearer_token` | string | No | `null` | Required from WHIP publishers for authentication. |
+| `bearer_token` | string | No | `null` | When set, the flow's two `/whip` routes (the offer and the session `DELETE`) take `Authorization: Bearer <this token>` and nothing else — no node JWT is needed beside it, and one in its place is refused 401, whether `server.auth` is on or off. When unset, the node's own API auth applies (a valid JWT when `server.auth` is on, else open). Up to v0.118.0 the node's JWT was required as well, so a token here could not be used on an auth-enabled node. See [Security](/edge/security/). |
 | `video_only` | boolean | No | `false` | Ignore audio tracks from publisher. |
 | `public_ip` | string | No | `null` | Public IP to advertise in ICE candidates (for NAT traversal). |
 | `stun_server` | string | No | `null` | STUN server URL for ICE candidate gathering. |
@@ -1039,7 +1039,7 @@ Receives a media flow over the bilbycast multi-path bonding stack — the protoc
 | `hold_max_ms` | integer | No | — | Upper bound on that hold. |
 | `nack_delay_ms` / `max_nack_retries` | integer | No | — | Cross-leg ARQ timing and retry ceiling. |
 | `keepalive_ms` | integer | No | `200` | Keepalive interval, which also drives per-path RTT / liveness. |
-| `encryption_key` | string | No | `null` | 64 hex characters — the 32-byte ChaCha20-Poly1305 AEAD key opening the encrypted UDP legs. Must match the sender's. |
+| `encryption_key` | string | No | `null` | 64 hex characters — the 32-byte ChaCha20-Poly1305 AEAD key opening the encrypted UDP and relay legs. Must match the sender's. It cannot cover a RIST leg, so a keyed bond with one is refused on every write route and, held in a config already, does not start (Critical `bond_rist_leg_unencrypted`). |
 | `fec` | object | No | `null` | Proactive FEC; geometry must match the sender's. |
 | `ingress_dejitter_ms` | integer | No | `null` | **Ignored on a bonded input** — setting it above 0 logs a warning and raises `bond_ingress_dejitter_ignored`. Use the hold / latency knobs instead. |
 | `equalization` | string | No | `auto` | `auto` / `on` / `off` per-leg latency equalization. Should match the sender. |
@@ -1161,7 +1161,7 @@ Sends RTP-wrapped MPEG-TS packets to a unicast or multicast destination. Support
 | `pid_map` | object | No | `null` | Flat source-PID → target-PID rewrite. See [TS PID remapping](#ts-pid-remapping-pid_map-and-pid_overrides). |
 | `pid_overrides` | object | No | `null` | Per-program PID pinning for the transcoded elementary streams. See [TS PID remapping](#ts-pid-remapping-pid_map-and-pid_overrides). |
 | `cbr_pad_to_kbps` | integer | No | `null` | Inflate the emitted TS to a stable CBR target by injecting NULL packets. Range 1000–1000000 kbit/s, and it must exceed the declared `audio_encode` + `video_encode` budget by at least 5 % or there is no room to pad. On a single-leg output it pads an RTP-framed flow too; up to and including v0.116.0 it padded one only when the output transcoded. Incompatible with `epoch_lock` — the padder seeds its budget from this node's own clock, so two members' inter-PCR byte streams diverge. |
-| `delay` | object | No | `null` | Fixed output delay for path synchronisation. See [Output Delay](/edge/supported-protocols/#output-delay-path-synchronisation). Note the documented bounds are advisory: nothing enforces them at config load. |
+| `delay` | object | No | `null` | Output delay for path synchronisation: `fixed` (0–10000 ms) or `target_ms` (1–10000 ms), each packet leaving that long after the input received it, or `target_frames` (0.01–300 video frames). A write that brings or changes it is refused out of range; a `config.json` already holding one loads. Held in a 64 MiB buffer per output, past which packets are dropped and reported (`output_delay_overflow`). See [Output Delay](/edge/supported-protocols/#output-delay-path-synchronisation). |
 | `audio_encode` / `transcode` / `video_encode` | object | No | `null` | Optional egress re-encode blocks. See [Audio Gateway](/edge/audio-gateway/#the-audio_encode-block--compressed-audio-egress-rtmp--hls--webrtc) and [Video transcoding](/edge/supported-protocols/#video-transcoding-video_encode). |
 | `interface_binding` | object | No | `null` | Pin this output to a named NIC. See the [shared field table](#fields-shared-across-input-types). |
 | `egress_pacing` | string | No | auto | Wire-emission pacing model. See [Egress pacing](#egress-pacing). |
@@ -1208,7 +1208,7 @@ Sends raw MPEG-TS over UDP without RTP headers. Datagrams are TS-aligned (7×188
 | `pid_map` | object | No | `null` | Flat source-PID → target-PID rewrite. See [TS PID remapping](#ts-pid-remapping-pid_map-and-pid_overrides). |
 | `pid_overrides` | object | No | `null` | Per-program PID pinning for the transcoded elementary streams. See [TS PID remapping](#ts-pid-remapping-pid_map-and-pid_overrides). |
 | `cbr_pad_to_kbps` | integer | No | `null` | Inflate the emitted TS to a stable CBR target by injecting NULL packets. Range 1000–1000000 kbit/s, and it must exceed the declared `audio_encode` + `video_encode` budget by at least 5 %. Incompatible with `epoch_lock`. |
-| `delay` | object | No | `null` | Fixed output delay for path synchronisation. See [Output Delay](/edge/supported-protocols/#output-delay-path-synchronisation). The documented bounds are advisory — nothing enforces them at config load. |
+| `delay` | object | No | `null` | Output delay for path synchronisation: `fixed` (0–10000 ms) or `target_ms` (1–10000 ms), each packet leaving that long after the input received it, or `target_frames` (0.01–300 video frames). A write that brings or changes it is refused out of range; a `config.json` already holding one loads. Held in a 64 MiB buffer per output, past which packets are dropped and reported (`output_delay_overflow`). See [Output Delay](/edge/supported-protocols/#output-delay-path-synchronisation). |
 | `audio_encode` / `transcode` / `video_encode` | object | No | `null` | Optional egress re-encode blocks. See [Audio Gateway](/edge/audio-gateway/#the-audio_encode-block--compressed-audio-egress-rtmp--hls--webrtc) and [Video transcoding](/edge/supported-protocols/#video-transcoding-video_encode). |
 | `interface_binding` | object | No | `null` | Pin this output to a named NIC. See the [shared field table](#fields-shared-across-input-types). |
 | `egress_pacing` | string | No | auto | Wire-emission pacing model. See [Egress pacing](#egress-pacing). |
@@ -1350,7 +1350,7 @@ Sends RTP encapsulated in SRT.
 | `pid_overrides` | object | No | `null` | Per-program PID pinning for the transcoded elementary streams. See [TS PID remapping](#ts-pid-remapping-pid_map-and-pid_overrides). |
 | `cbr_pad_to_kbps` | integer | No | `null` | Inflate the emitted TS to a stable CBR target by injecting NULL packets. Range 1000–1000000 kbit/s; must exceed the declared `audio_encode` + `video_encode` budget by at least 5 %. |
 | `webrtc_compatible` | boolean | No | `false` | Force a browser-safe H.264 egress — the answer to "route this SRT feed to a WebRTC audience through mediamtx / Janus". When true the edge always re-encodes video: **zero B-frames** (the load-bearing constraint — B-frames give non-monotonic RTP timestamps that browser jitter buffers and WHEP SFUs freeze on), 8-bit 4:2:0, profile downgraded to `main` if higher, `tune=zerolatency`, whatever the source GOP. Requires an H.264 encoder backend compiled in and rejects an explicit HEVC `video_encode.codec`, both at config load. |
-| `delay` | object | No | `null` | Fixed output delay for path synchronisation. See [Output Delay](/edge/supported-protocols/#output-delay-path-synchronisation). |
+| `delay` | object | No | `null` | Output delay for path synchronisation: `fixed` (0–10000 ms) or `target_ms` (1–10000 ms), each packet leaving that long after the input received it, or `target_frames` (0.01–300 video frames). A write that brings or changes it is refused out of range; a `config.json` already holding one loads. Held in a 64 MiB buffer per output, past which packets are dropped and reported (`output_delay_overflow`). See [Output Delay](/edge/supported-protocols/#output-delay-path-synchronisation). |
 | `audio_encode` / `transcode` / `video_encode` | object | No | `null` | Optional egress re-encode blocks. See [Audio Gateway](/edge/audio-gateway/#the-audio_encode-block--compressed-audio-egress-rtmp--hls--webrtc) and [Video transcoding](/edge/supported-protocols/#video-transcoding-video_encode). |
 | `interface_binding` | object | No | `null` | Pin this output to a named NIC. |
 
@@ -1391,7 +1391,7 @@ Sends RIST Simple Profile (VSF TR-06-1:2020) reliable RTP to a peer, with RTCP N
 | `redundancy` | object | No | `null` | SMPTE 2022-7 redundancy — duplicate this output to a second leg. |
 | `program_number` | integer | No | `null` | MPTS → SPTS program filter. Must be `> 0` if set. See [MPTS → SPTS filtering](#mpts--spts-filtering). |
 | `pid_map` / `pid_overrides` | object | No | `null` | TS PID rewriting on the emitted stream. See [TS PID remapping](#ts-pid-remapping-pid_map-and-pid_overrides). |
-| `delay` | object | No | `null` | Fixed output delay for path synchronisation. See [Output Delay](/edge/supported-protocols/#output-delay-path-synchronisation). |
+| `delay` | object | No | `null` | Output delay for path synchronisation: `fixed` (0–10000 ms) or `target_ms` (1–10000 ms), each packet leaving that long after the input received it, or `target_frames` (0.01–300 video frames). A write that brings or changes it is refused out of range; a `config.json` already holding one loads. Held in a 64 MiB buffer per output, past which packets are dropped and reported (`output_delay_overflow`). See [Output Delay](/edge/supported-protocols/#output-delay-path-synchronisation). |
 | `audio_encode` / `transcode` / `video_encode` | object | No | `null` | Optional egress re-encode blocks. See [Audio Gateway](/edge/audio-gateway/#the-audio_encode-block--compressed-audio-egress-rtmp--hls--webrtc) and [Video transcoding](/edge/supported-protocols/#video-transcoding-video_encode). |
 
 ### RTMP Output
@@ -1607,7 +1607,7 @@ Supports two modes: WHIP client (push to external endpoint) and WHEP server (ser
 }
 ```
 
-Viewers POST an SDP offer to `/api/v1/flows/{flow_id}/whep` and receive an SDP answer.
+Viewers POST an SDP offer to `/api/v1/flows/{flow_id}/whep` and receive an SDP answer. With a `bearer_token` set, the offer and the session `DELETE` take that token in the `Authorization` header and nothing else.
 
 | Field | Type | Required | Default | Description |
 |-------|------|----------|---------|-------------|
@@ -1616,7 +1616,7 @@ Viewers POST an SDP offer to `/api/v1/flows/{flow_id}/whep` and receive an SDP a
 | `name` | string | Yes | - | Human-readable display name. |
 | `mode` | string | No | `"whip_client"` | `"whip_client"` (push to endpoint) or `"whep_server"` (serve viewers). |
 | `whip_url` | string | WHIP only | - | WHIP endpoint URL. Required for `whip_client` mode. |
-| `bearer_token` | string | No | `null` | Bearer token for authentication. |
+| `bearer_token` | string | No | `null` | `whip_client` mode: sent to the WHIP endpoint as `Authorization: Bearer`. `whep_server` mode: when set, the flow's two `/whep` routes (the viewer's offer and its session `DELETE`) take this token and nothing else — no node JWT beside it, and one in its place is refused 401, whether `server.auth` is on or off; when unset, the node's own API auth applies (a valid JWT when `server.auth` is on, else open). |
 | `max_viewers` | integer | No | `10` | Max concurrent viewers (WHEP server mode only, 1-100). |
 | `public_ip` | string | No | `null` | Public IP for ICE candidates (NAT traversal). |
 | `video_only` | boolean | No | `false` | Only send video. When set, any `audio_encode` block is rejected at validation (an audio MID is required in the SDP to carry Opus). |
@@ -1721,7 +1721,7 @@ Sends a media flow over the bilbycast multi-path bonding stack — the bonded tr
 | `congestion` | object | No | `null` | Tuning for the `adaptive` scheduler's per-leg capacity controller. |
 | `fec` | object | No | `null` | Proactive FEC geometry; must match the receiver's. |
 | `redundancy` | object | No | `null` | Duplicate-across-legs redundancy tier. |
-| `encryption_key` | string | No | `null` | 64 hex characters — the 32-byte ChaCha20-Poly1305 AEAD key applied per datagram on UDP legs (QUIC legs are already TLS). Both ends must share it. |
+| `encryption_key` | string | No | `null` | 64 hex characters — the 32-byte ChaCha20-Poly1305 AEAD key applied per datagram on UDP and relay legs (QUIC legs are already TLS). Both ends must share it. It cannot cover a RIST leg, so a keyed bond with one is refused on every write route and, held in a config already, does not start (Critical `bond_rist_leg_unencrypted`). |
 | `retransmit_capacity` | integer | No | auto-derived | Sender retransmit ring capacity in packets. Set only to override the derivation. |
 | `equalization` | string | No | `auto` | `auto` / `on` / `off`. Should match the receiver. |
 | `max_bonding_latency_ms` | integer | No | derived | Equalization latency budget and loss-recovery deadline. |

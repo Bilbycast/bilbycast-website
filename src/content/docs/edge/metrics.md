@@ -264,7 +264,7 @@ One series per output on each running flow, labelled `flow_id` and `output_id`.
 | `bilbycast_edge_flow_output_packets_total` | counter | Packets sent |
 | `bilbycast_edge_flow_output_bytes_total` | counter | Bytes sent |
 | `bilbycast_edge_flow_output_bitrate_bps` | gauge | Send bitrate estimate, bits/sec |
-| `bilbycast_edge_flow_output_packets_dropped` | counter | Packets this output lost to backpressure — it fell behind the flow's broadcast bus (`Lagged`), or its wire-send queue was full |
+| `bilbycast_edge_flow_output_packets_dropped` | counter | Packets this output lost to backpressure — it fell behind the flow's broadcast bus (`Lagged`), or its wire-send queue was full — and packets an output `delay` buffer dropped past its 64 MiB bound (Warning `output_delay_overflow`) |
 | `bilbycast_edge_flow_output_fec_sent_total` | counter | SMPTE 2022-1 FEC packets generated for this output |
 | `bilbycast_edge_flow_output_latency_us` | gauge | End-to-end latency, microseconds — three series per output, `stat="min"`, `"avg"` and `"max"` |
 | `bilbycast_edge_flow_output_latency_frames` | gauge | The same latency in video frames |
@@ -276,7 +276,8 @@ needs a detected frame rate on the flow's first video elementary stream on top o
 freshly started output, or any output on an audio-only flow, has neither.
 
 `packets_dropped` rising is backpressure at that one output — it could not keep up and the
-edge dropped rather than stalling the flow. It says nothing about the other outputs on
+edge dropped rather than stalling the flow — or, on an output with a `delay` block, a delay
+longer than its 64 MiB buffer holds at the stream's rate. It says nothing about the other outputs on
 the same flow, which is the point of reading it per `output_id`.
 
 ## SRT

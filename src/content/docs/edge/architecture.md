@@ -250,12 +250,13 @@ did not take it. Two surfaces sit on routers of their own, outside the layer,
 and are reachable by any authenticated role, `monitor` included:
 
 - NMOS IS-04 / IS-05 / IS-08 under `/x-nmos/`.
-- `POST` / `DELETE` on the four `/api/v1/flows/{id}/whip|whep` routes. The two
-  `POST` offer handlers have a substitute check, but a conditional one: the
-  per-flow `bearer_token` is enforced only when one is configured on that
-  flow's WebRTC input/output. The two `DELETE` handlers read no headers at
-  all, so a configured `bearer_token` does not cover them either — any valid
-  token of any role can tear down a live session.
+- `POST` / `DELETE` on the four `/api/v1/flows/{id}/whip|whep` routes. Where
+  the flow's WHIP input or WHEP output carries a `bearer_token`, the offer and
+  the session `DELETE` alike take that token and nothing else, whether auth is
+  on or off; where it carries none, any valid node JWT of any role reaches
+  them (anyone, with auth off). Up to v0.118.0 the node's JWT was required
+  whatever the flow carried, and the two `DELETE` handlers checked no
+  per-flow token.
 
 And when auth is disabled entirely — the shipped default — there is no role to
 check, so the layer and `RequireAdmin` both pass every request, and the

@@ -91,7 +91,7 @@ Two-phase authentication over WebSocket:
 
 ### Relay REST API Authentication
 
-Optional Bearer token auth via `api_token` config field (32-128 characters). When configured, all API endpoints except `/health` require `Authorization: Bearer <token>`. If absent, the API is open (backwards compatible; warning logged at startup).
+Optional Bearer token auth via `api_token` config field (32-128 characters). When configured, all API endpoints except `/health` require `Authorization: Bearer <token>`, from every caller. `install-relay.sh` generates one unless `--api-token` gives one. If absent, a caller on the relay's own host (a loopback peer whose request carries no forwarding header) reads every `GET`; any other caller gets only `/health`, `/api/v1/stats` and `/metrics` without its per-tunnel series, and `403` from the tunnel, native-UDP session and edge listings; the `DELETE` routes refuse everywhere. A relay with no token whose API listens beyond loopback raises a Warning `relay_api_token_unset` at startup. Up to relay v0.21.0 every `GET` answered anyone without a token. See [Relay security](/relay/security/).
 
 ### Edge REST API Authentication
 

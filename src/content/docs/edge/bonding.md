@@ -166,7 +166,7 @@ the two ends.
 | `equalization` | enum | `auto` | Per-leg latency/jitter equalization (`auto` / `on` / `off`). In `auto`/`on` the receiver measures each leg's relative one-way delay and time-aligns the legs so heterogeneous high-latency/jitter legs (5G + Starlink + ISP) *aggregate* their bandwidth in-order instead of head-of-line blocking. Should match the sender's setting |
 | `max_bonding_latency_ms` | u32 | 1000 | Equalization latency budget — the ceiling for how far a fast leg is held to align a slow one, and the loss-recovery deadline while aligned. The single bonding-latency knob; should match the sender's value. Derived from `hold_max_ms` when unset |
 | `ingress_dejitter_ms` | u32 | — | **Ignored on a bonded input.** The rate-paced de-jitter servo has only ±5 % rate authority, so it cannot drain the reassembler's head-of-line-gated clumps (potentially seconds deep) — the buffer backs up and the residence cap *sheds* 15–30 % of the bond's media. The bond already delivers in order, and the egress wire-emit servo (UDP/RTP) and the display A/V clock (HDMI) re-time the bursty stream losslessly downstream. Setting it above 0 logs a warning and raises a Warning `bond_ingress_dejitter_ignored` event. Use `hold_ms` / `hold_max_ms` / `max_bonding_latency_ms` to control bond latency instead |
-| `encryption_key` | string (64 hex) | — | Optional 32-byte ChaCha20-Poly1305 AEAD key opening the encrypted (UDP) legs — must match the sender's key |
+| `encryption_key` | string (64 hex) | — | Optional 32-byte ChaCha20-Poly1305 AEAD key opening the encrypted (UDP and relay) legs — must match the sender's key. It does not cover a RIST leg, so a keyed bond with one is refused (see [Limitations](#limitations)) |
 | `fec` | object | — | Optional proactive FEC — must match the sender's geometry. See [Proactive FEC](#proactive-fec) |
 
 ### Bonded output (sender)
@@ -191,7 +191,7 @@ the two ends.
 | `paths` | array | *required, ≥1* | Paths to transmit across |
 | `scheduler` | enum | `adaptive` | `round_robin`, `weighted_rtt`, `media_aware`, or `adaptive` (see [Scheduler options](#scheduler-options)) |
 | `congestion` | object | — | Optional tuning for the `adaptive` scheduler's per-leg capacity controller (see [Adaptive capacity scheduling](#adaptive-capacity-scheduling)) |
-| `encryption_key` | string (64 hex) | — | Optional 32-byte ChaCha20-Poly1305 AEAD key applied per-datagram on the UDP legs (QUIC legs are already TLS). Both ends must share it |
+| `encryption_key` | string (64 hex) | — | Optional 32-byte ChaCha20-Poly1305 AEAD key applied per-datagram on the UDP and relay legs (QUIC legs are already TLS). Both ends must share it. It does not cover a RIST leg, so a keyed bond with one is refused (see [Limitations](#limitations)) |
 | `retransmit_capacity` | usize | *auto-derived* | Sender retransmit buffer capacity (packets). Unset, the edge sizes the ring itself: aggregate leg ceiling (each leg's `max_bitrate_bps`, or 20 Mbps assumed for a leg with no ceiling) × `max_bonding_latency_ms` ÷ the typical datagram size (which shrinks with `path_mtu`), clamped to `[8192, 262144]`. Set it only to override that derivation |
 | `keepalive_ms` | u32 | 200 | Keepalive interval |
 | `equalization` | enum | `auto` | Per-leg latency/jitter equalization (`auto` / `on` / `off`). In `auto`/`on` the sender stamps each data packet with a 16-byte v2 header timestamp so the receiver can measure relative one-way delay and time-align heterogeneous legs (5G + Starlink + ISP) into one in-order aggregate instead of head-of-line blocking. Should match the bonded input's setting |
@@ -346,7 +346,8 @@ the RIST protocol itself):
 `role` must be `sender` or `receiver` and should match the bonded
 input/output side. `buffer_ms` is the RIST jitter/retransmit buffer
 (default 1000 ms). RIST uses `port P` for RTP and `P+1` for RTCP —
-both must be reachable.
+both must be reachable. A RIST leg is never encrypted, and the bond's
+`encryption_key` does not cover it, so a keyed bond takes no RIST leg.
 
 **QUIC path** (TLS 1.3 + DATAGRAM extension, full-duplex):
 
@@ -914,7 +915,7 @@ Everything not marked a gauge is a counter.
 Two exceptions worth knowing before you build a filter:
 `bond_leg_admission_pressure`, `bond_leg_oversubscribed` and
 `bond_leg_oversubscribed_cleared` ride category `bonding`, and
-`bond_legs_unencrypted` rides `media` — so filtering on
+`bond_legs_unencrypted` and `bond_rist_leg_unencrypted` ride `media` — so filtering on
 `category:bond` alone will not surface them.
 
 ## Tuning
@@ -953,14 +954,24 @@ Two exceptions worth knowing before you build a filter:
   [Bonding over a relay](#bonding-over-a-relay-per-leg)); RIST is a
   valid leg variant but is unidirectional at the bond layer, so it is
   not a true aggregation leg.
-- **Confidentiality is per-path.** QUIC legs are TLS-encrypted; RIST
-  legs are plaintext; UDP legs are plaintext **unless** you set
-  `encryption_key` (per-datagram ChaCha20-Poly1305 AEAD, shared by
-  both ends). A relayed leg is the exception: it is fail-closed and
-  can never be plaintext — validation requires exactly one of the
-  bond's `encryption_key` or the leg's `tunnel_encryption_key`.
-  Otherwise wrap an already-encrypted inner protocol (SRT-encrypted
-  TS).
+- **Confidentiality is per-path.** QUIC legs are TLS-encrypted; UDP
+  legs are plaintext **unless** you set `encryption_key` (per-datagram
+  ChaCha20-Poly1305 AEAD, shared by both ends). A relayed leg is
+  fail-closed and can never be plaintext — validation requires exactly
+  one of the bond's `encryption_key` or the leg's
+  `tunnel_encryption_key`. RIST legs are plaintext, and the key cannot
+  cover them: **a bond with `encryption_key` and a RIST leg is
+  refused** on every route that writes it (the input and output
+  routes, REST and WS, and a whole config for the bonded inputs and
+  outputs it adds or changes), and one a config already holds does not
+  start — it raises a Critical `bond_rist_leg_unencrypted` and the rest
+  of the flow runs. Up to v0.118.0 such a bond started and sent its
+  RIST legs in the clear. An unkeyed bond with UDP or RIST legs raises
+  the Warning `bond_legs_unencrypted` at the output's start, counting
+  each (`udp_legs`, `rist_legs`); up to v0.118.0 it counted UDP legs
+  only. For confidentiality set `encryption_key` with UDP, relay and
+  QUIC legs, use QUIC for every leg, or wrap an already-encrypted inner
+  protocol (SRT-encrypted TS).
 - **Topology view shows aggregate state only.** The Node Detail
   page has full per-path tables; the topology view only shows
   `up` / `degraded` / `idle`.

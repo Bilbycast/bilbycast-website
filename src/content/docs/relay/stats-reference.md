@@ -11,7 +11,7 @@ This page documents every field in that response.
 
 ## `GET /api/v1/stats`
 
-**Auth:** Required when `api_token` is configured (Bearer token).
+**Auth:** Required when `api_token` is configured (Bearer token). Without one, answered to any caller.
 
 **Response:** A single JSON object.
 

@@ -267,6 +267,7 @@ Optional audio and video codec paths ship as Cargo features. The default build e
   - Output only — bilbycast-edge does not ingest its own CMAF output (the playback side is any compliant HLS or DASH player).
   - HLS fMP4 HEVC clients are inconsistent; re-encoding to HEVC → HLS typically fails on older Apple devices. Recommended: `manifests: ["dash"]` when re-encoding HEVC, or stick to H.264 when serving HLS.
   - `transcode` requires `audio_encode` to be set — it has no effect on passthrough audio and is rejected at validation.
+  - On passthrough, segments start on the source's own random-access points: an IDR, an HEVC IRAP and, after v0.118.0, an H.264 intra picture carrying a recovery point of count 0 — an IDR-less DVB feed's, which up to v0.118.0 published `init.mp4` and no segment. The source must emit one at least every `segment_duration_secs`, and a passthrough output with none for max(10 s, three segments) raises Warning `cmaf_no_random_access`. A source with none at all (an intra-refresh encoder) needs `video_encode`. See [CMAF segment boundaries](/edge/cmaf/#segment-boundaries-and-target-duration).
   - `encryption` and `low_latency: true` are mutually exclusive. The chunked LL path writes no `senc` / `saiz` / `saio` and applies no CENC transform, so the media would go out in the clear under a config that says it is encrypted. Validation refuses the combination and the flow does not start, rather than warning — set `low_latency: false` for an encrypted output, or drop `encryption` if latency matters more (bilbycast-edge#135).
 - **Reference:** see [Configuration — CMAF Output](/edge/configuration/#cmaf-output) for the field table and worked examples, and `bilbycast-edge/docs/cmaf.md` in the repo for the implementation deep-dive (threading model, segment boundary semantics, DASH manifest profile, CENC subsample algorithm).
 
@@ -444,11 +445,16 @@ ST 2110-22 (JPEG XS) transcoding is deferred pending a libjxs wrapper. HLS `vide
 
 ## Output Delay (path synchronisation)
 
-SRT, RIST, RTP, and UDP outputs accept an optional `delay` block so parallel paths with different processing latencies stay aligned. Three modes:
+SRT, RIST, RTP, and UDP outputs accept an optional `delay` block so parallel paths with different processing latencies stay aligned. The output holds each packet in a per-output buffer and releases it a set time after **the input received it**. Three modes:
 
-- **`fixed`** — constant delay in milliseconds, applied at the output
-- **`target_ms`** — self-adjusting target end-to-end latency in milliseconds
-- **`target_frames`** — frame-accurate target latency using the auto-detected input frame rate, with optional ms fallback if the frame rate cannot be determined
+- **`fixed`** (0–10000 ms) and **`target_ms`** (1–10000 ms) run the same code: each packet leaves `ms` after the input received it, whatever the processing ahead of the buffer took, so the output's latency from the input is `ms`, not `ms` on top of the processing. A packet that reaches the buffer later than that leaves at once. `fixed` takes 0 (no delay); `target_ms` does not.
+- **`target_frames`** (0.01–300 frames) is that many video frames at the frame rate media analysis detects within 5 s of the output's start, or `fallback_ms` (0–10000) when none is detected (no fallback: no delay). It is worked out once, when the output starts — on a single-leg SRT output, at each new connection — so a later frame-rate change does not move it.
+
+An RTMP, WebRTC (WHIP / WHEP) or replay input stamps its packets on the wall clock rather than the node's monotonic clock, so on such a flow the delay counts from when the output took each packet from the flow instead. Up to v0.118.0 it counted from the stamp alone, so a delayed output on such a flow sent nothing.
+
+**Ranges.** `POST` / `PUT /api/v1/outputs`, `PUT /api/v1/config` and the manager's `create_output`, `update_output`, `add_output` and `update_config` refuse a delay outside the ranges above, but only where the write brings the delay or changes it: an output that already holds one keeps it through an edit or a whole-config push that leaves it alone, and the load takes it.
+
+**Memory.** The buffer holds up to **64 MiB** per output, each packet charged its payload and its slot (under 100 bytes): about 50 Mbit/s of TS at a 10 s delay, 100 Mbit/s at 5 s. Past that it drops the oldest packets, which are the ones due next. Each drop counts into the output's `packets_dropped`, and the first of an overflow episode raises a Warning `output_delay_overflow` (re-armed once 60 s of the stream pass with nothing dropped, and on a single-leg SRT output at each new connection, which starts a fresh buffer). A delay the bound cannot hold at the stream's rate drops every packet before it is due, so the output sends nothing until the rate falls: shorten the delay. Up to v0.118.0 the bound was a packet count — a 10 s delay held about 25 Mbit/s — and what it dropped was counted nowhere.
 
 Typical use case: a flow with a clean primary feed and a secondary feed that goes through an external loudness processor or captioning engine. Apply the right mode on the clean output to compensate for the extra latency on the processed path.
 

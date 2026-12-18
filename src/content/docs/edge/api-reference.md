@@ -697,7 +697,7 @@ Hot-swap the PID-bus assembly plan of an assembled (PID-bus / MPTS) flow in plac
 
 | Status | Condition |
 |--------|-----------|
-| 400 | Assembly plan validation failure. An assembly past 42 programs or 33 streams a program (the PAT and each PMT go out in one TS packet) carries `pid_bus_psi_too_large` in the message and is refused before the running plan is touched; after v0.119.0 also a Hitless slot with an `essence` leg (`pid_bus_hitless_leg_not_pid`), a Switch slot with two legs on one input (`pid_bus_switch_legs_share_input`) and a `pcr_source` only a Hitless slot's leg reads (`pid_bus_pcr_source_unresolved`), each with its code in the message ([Validation rules](/edge/flow-assembly/#validation-rules)). A Switch slot the running plan holds with the same legs on the same program and `out_pid` is not refused |
+| 400 | Assembly plan validation failure. An assembly past 42 programs or 33 streams a program (the PAT and each PMT go out in one TS packet) carries `pid_bus_psi_too_large` in the message and is refused before the running plan is touched; after v0.119.0 also a Hitless slot with an `essence` leg (`pid_bus_hitless_leg_not_pid`), a Switch slot with two legs on one input (`pid_bus_switch_legs_share_input`) and a `pcr_source` only a Hitless slot's leg reads (`pid_bus_pcr_source_unresolved`), each with its code in the message ([Validation rules](/edge/flow-assembly/#validation-rules)). A Switch slot the flow's saved plan holds with the same legs in the same order on the same program and `out_pid` is not refused |
 | 404 | Flow not found |
 | 409 | Flow is not an assembled flow |
 

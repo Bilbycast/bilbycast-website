@@ -81,7 +81,7 @@ A Take between clocks is a cut, and holds the program for the new input's first 
 
 The legs of one slot must be of one codec: the slot goes out under its own `stream_type` whichever leg is on air. An edge after v0.119.0 refuses a Take from an H.264 leg to an HEVC one whole, nothing switched, with `pid_bus_take_stream_type_mismatch` ([the rule](/edge/flow-assembly/#a-take-of-another-codec-is-refused)); an older edge makes it, and the stream goes out mis-signalled. Converting a flow and **Make whole program switchable** leave such an input out; the Inspector warns of a leg of another codec, judging it as an edge after v0.119.0 does, and of one stream going out on two slots.
 
-A slot has one leg an input, since a Take names an input, not a leg. The manager refuses a slot with two legs on one input before it is sent ([below](#other-plans-the-edge-cannot-play)); an edge after v0.119.0 that already holds one sends only the first.
+A slot has one leg an input, since a Take names an input, not a leg. A manager after v0.94.0 refuses a slot with two legs on one input before it is sent, unless the flow holds that slot already ([below](#other-plans-the-edge-cannot-play)); an edge after v0.119.0 that holds one sends only the first.
 
 A slot that becomes a Switch slot starts on the input the other Switch slots of its program are on, where it has a leg on it. In a program that had none it starts on the input the flow was started on where it has a leg on it, and on its initial leg where not. No Take moves that input (one on a pinned program re-points the program), so making a program switchable can cut it back to it. The manager knows only the flow's active input, which is the same unless a Take has changed it since: the Inspector says before Apply what would be cut to the active input, or, where another program of the flow switches already, that the program can be cut.
 
@@ -97,13 +97,13 @@ The edge sends an assembled flow's PAT and each program's PMT in one TS packet, 
 
 ## Other plans the edge cannot play
 
-A manager after v0.94.0 refuses three more plans the same way, with `422`, the edge's code and the edge's words, on the routes above; `PUT …/bus/routes` (a Node Bus salvo) reports the flow failed with that code:
+A manager after v0.94.0 refuses three more plans the same way, with `422`, the edge's code and the edge's words, on the routes above; the visual editor's validation reports one as a finding of the code with `edge.` ahead of it, which blocks Deploy, and `PUT …/bus/routes` (a Node Bus salvo) reports the flow failed with that code:
 
 - a Hitless slot with an essence leg (`pid_bus_hitless_leg_not_pid`): the edge plays only a leg that names its PID;
 - a Switch slot with two or more legs on one input (`pid_bus_switch_legs_share_input`): a Take names an input, not a leg. A slot the flow holds already, with the same legs in the same order on the same program and `out_pid`, is not refused, so re-pointing another program of such a flow still applies;
 - a program whose PCR source names an input it reads only as a Hitless slot's leg (`pid_bus_pcr_source_unresolved`): a Hitless slot carries its merger's output, so the PCR source resolves to no slot.
 
-An edge after v0.119.0 refuses them itself on every route that writes an assembly. An edge up to v0.119.0 took them and refused the flow at its start, or, two legs on one input, started it and sent every leg on that input on the slot's PID at once. A node's own `config.json` that already holds one still loads on an edge after v0.119.0: a flow with either Hitless shape is refused at its start, and one with a Switch slot of two legs on one input starts and sends only the first of them, with Warning `pid_bus_switch_legs_share_input`. No upgrade order follows.
+An edge after v0.119.0 refuses them itself on every route that writes an assembly. An edge up to v0.119.0 saved either Hitless shape on a create, an edit or a whole configuration and refused the flow at its start (a plan swap refused it once it built the plan, the flow staying on its old one), and took two legs on one input on every route, sending every leg on that input on the slot's PID at once. A node's own `config.json` that already holds one still loads on an edge after v0.119.0: a flow with either Hitless shape is refused at its start, and one with a Switch slot of two legs on one input starts and sends only the first of them, with Warning `pid_bus_switch_legs_share_input`. No upgrade order follows.
 
 ## Pending state and Apply
 

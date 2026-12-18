@@ -438,7 +438,7 @@ Returns the created flow configuration in the standard envelope.
 
 | Status | Condition |
 |--------|-----------|
-| 400 | Validation failure (invalid addresses, empty ID/name, bad FEC params), an input another enabled or running flow already holds, or an `assembly` past what one TS packet of PAT or PMT holds — 42 programs, 33 streams a program — with `pid_bus_psi_too_large` in the message |
+| 400 | Validation failure (invalid addresses, empty ID/name, bad FEC params), an input another enabled or running flow already holds, or an `assembly` past what one TS packet of PAT or PMT holds — 42 programs, 33 streams a program — with `pid_bus_psi_too_large` in the message; after v0.119.0 also a Hitless slot with an `essence` leg (`pid_bus_hitless_leg_not_pid`), a Switch slot with two legs on one input (`pid_bus_switch_legs_share_input`) and a `pcr_source` only a Hitless slot's leg reads (`pid_bus_pcr_source_unresolved`), each with its code in the message ([Validation rules](/edge/flow-assembly/#validation-rules)) |
 | 409 | A flow with the same ID already exists |
 | 500 | Failed to persist config to disk |
 
@@ -483,7 +483,7 @@ Returns the updated flow configuration.
 
 | Status | Condition |
 |--------|-----------|
-| 400 | Validation failure, or an `assembly` past 42 programs or 33 streams a program that the update brings or changes (`pid_bus_psi_too_large` in the message). One the flow already holds, left as it is, is taken, so such a flow can be renamed or disabled without being fixed first; it is refused at its start |
+| 400 | Validation failure, or an `assembly` past 42 programs or 33 streams a program that the update brings or changes (`pid_bus_psi_too_large` in the message); after v0.119.0 also a Hitless slot with an `essence` leg (`pid_bus_hitless_leg_not_pid`), a Switch slot with two legs on one input (`pid_bus_switch_legs_share_input`) and a `pcr_source` only a Hitless slot's leg reads (`pid_bus_pcr_source_unresolved`), each with its code in the message ([Validation rules](/edge/flow-assembly/#validation-rules)). One the flow already holds, left as it is, is taken, so such a flow can be renamed or disabled without being fixed first; it is refused at its start, save a Switch slot with two legs on one input, which starts and sends the first. A Switch slot the flow holds with the same legs is not refused when another part of the plan changes |
 | 404 | Flow not found |
 | 500 | Failed to persist config to disk |
 
@@ -672,13 +672,16 @@ Switch the live input of a multi-input flow (switcher / redundancy). Selects whi
 }
 ```
 
+A flow that is not running is not refused: the input's `active` flag is saved and takes effect at the flow's next start. On a running flow, an edge after v0.119.0 makes the switch first and saves the flags only once it is made, so a Take the flow refuses leaves them as they were; up to v0.119.0 the flags were saved before the switch.
+
 **Error responses:**
 
 | Status | Condition |
 |--------|-----------|
-| 400 | The named input is not one of the flow's `input_ids` |
+| 400 | The named input is not one of the flow's `input_ids`, or the config with the flags moved fails validation |
 | 404 | Flow not found |
-| 409 | Flow is not running |
+| 409 | After v0.119.0: the Take is refused because a Switch slot's leg on the input carries another codec than the slot's PMT names; nothing switched. The `error` text ends `(pid_bus_take_stream_type_mismatch)`. See [Flow Assembly — A Take of another codec is refused](/edge/flow-assembly/#a-take-of-another-codec-is-refused) |
+| 500 | The running flow did not make the switch — after v0.119.0 an assembled flow's assembler that did not answer the Take within 3 s, the text ending `(pid_bus_assembler_unresponsive)` — or the config could not be saved |
 
 ---
 
@@ -694,7 +697,7 @@ Hot-swap the PID-bus assembly plan of an assembled (PID-bus / MPTS) flow in plac
 
 | Status | Condition |
 |--------|-----------|
-| 400 | Assembly plan validation failure. An assembly past 42 programs or 33 streams a program (the PAT and each PMT go out in one TS packet) carries `pid_bus_psi_too_large` in the message and is refused before the running plan is touched |
+| 400 | Assembly plan validation failure. An assembly past 42 programs or 33 streams a program (the PAT and each PMT go out in one TS packet) carries `pid_bus_psi_too_large` in the message and is refused before the running plan is touched; after v0.119.0 also a Hitless slot with an `essence` leg (`pid_bus_hitless_leg_not_pid`), a Switch slot with two legs on one input (`pid_bus_switch_legs_share_input`) and a `pcr_source` only a Hitless slot's leg reads (`pid_bus_pcr_source_unresolved`), each with its code in the message ([Validation rules](/edge/flow-assembly/#validation-rules)). A Switch slot the running plan holds with the same legs on the same program and `out_pid` is not refused |
 | 404 | Flow not found |
 | 409 | Flow is not an assembled flow |
 
@@ -1233,7 +1236,7 @@ Returns the new configuration with infrastructure secrets stripped (flow paramet
 
 | Status | Condition |
 |--------|-----------|
-| 400 | The body is not a config, config validation failure (duplicate flow IDs, invalid addresses, etc.), a tunnel it adds or changes is invalid (a relay tunnel without its `tunnel_encryption_key`, a direct tunnel without its `tunnel_psk`), a flow `assembly` it adds or changes is past 42 programs or 33 streams a program (`pid_bus_psi_too_large` in the message; one held unchanged is taken, and refused at its start), or the body names `setup_token` |
+| 400 | The body is not a config, config validation failure (duplicate flow IDs, invalid addresses, etc.), a tunnel it adds or changes is invalid (a relay tunnel without its `tunnel_encryption_key`, a direct tunnel without its `tunnel_psk`), a flow `assembly` it adds or changes is past 42 programs or 33 streams a program (`pid_bus_psi_too_large` in the message; one held unchanged is taken, and refused at its start) or, after v0.119.0, a Hitless slot with an `essence` leg (`pid_bus_hitless_leg_not_pid`), a Switch slot with two legs on one input (`pid_bus_switch_legs_share_input`) or a `pcr_source` only a Hitless slot's leg reads (`pid_bus_pcr_source_unresolved`), each with its code in the message ([Validation rules](/edge/flow-assembly/#validation-rules)), or the body names `setup_token` |
 | 500 | Failed to persist config or individual flows failed to start |
 
 **curl example:**

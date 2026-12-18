@@ -35,7 +35,7 @@ If someone has left a draft open on a unit you need, a Super Admin can take it o
 | **Pending** | The unit is not connected, or will not take a whole-config push. It applies automatically when the unit reconnects. |
 | **Applying** | Dispatched to the unit. |
 | **Applied** | The unit **acknowledged** the configuration. |
-| **Degraded** | The unit accepted it, and then something the change touched raised a critical alarm. |
+| **Degraded** | The unit accepted it, and then something the change touched raised a critical alarm; or it applied all of it but inputs it refused to add. |
 | **Failed** | The unit rejected it. |
 
 :::caution[Applied means acknowledged, not working]
@@ -43,6 +43,8 @@ An acknowledgement only means the configuration parsed. A configuration a node a
 
 For a short window after dispatch the manager watches the unit's alarms. If a critical event names a resource your deployment changed, the deployment moves to **degraded**. Correlation is by resource, never by timing alone, so unrelated noise on a busy unit is not blamed on your change.
 :::
+
+An edge after v0.119.0 that refuses to add an input the deployment brings to a running flow, for a reason the flow's restart would repeat (`pid_bus_master_clock_mismatch`, `input_resource_critical`), applies and saves the rest of the configuration, leaves that input out of the flow, and answers with the refusal. A manager after v0.94.0 records such a deployment **degraded** at once, with the unit's words, raises a Warning `visual_deployment` event `Visual deployment applied but for inputs the unit refused to add: {unit's message}`, and still sends the Takes and output switches the plan implies. The automatic retries leave it alone; an operator's Retry sends it again. A manager up to v0.94.0 recorded such an answer **failed** and sent none of those Takes and switches.
 
 ## Requirements on the target node
 

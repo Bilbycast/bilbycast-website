@@ -247,7 +247,7 @@ An RTMP **output**'s events carry a structured `details.error_code` and name the
 | Severity | `details.error_code` | Trigger | Details payload |
 |---|---|---|---|
 | info | `rtmp_output_connected` | The output connected after one of the failures below was raised. A first clean connect raises none. | `{ error_code, dest_url }` |
-| warning | `rtmp_connect_failed` | The server could not be reached (refused, reset, timed out, a socket it dropped during the handshake), or a running publish lost its connection. | `{ error_code, dest_url, detail }` |
+| warning | `rtmp_connect_failed` | The server could not be reached (refused, reset, timed out, a socket it dropped during the handshake), or a running publish lost its connection. After v0.119.0 also a server that takes the connection and then gives no answer, or takes nothing it is sent, for 30 s; before, the output hung with no alarm. | `{ error_code, dest_url, detail }` |
 | critical | `rtmp_certificate_refused` | After v0.119.0, `rtmps://` only: the server's certificate is out of date, for another host, or from no public certificate authority. Nothing was sent to it. | `{ error_code, dest_url, detail }` |
 | warning | `rtmp_tls_failed` | After v0.119.0, `rtmps://` only: the server set up no TLS connection within 10 s. A server that takes plain RTMP on that port needs an `rtmp://` URL. | `{ error_code, dest_url, detail }` |
 | critical | `rtmp_publish_rejected` | The server refused the `publish`, with an `onStatus` error code or an `_error`: most often a wrong, expired or already used stream key. | `{ error_code, dest_url, detail, server_code }`, `server_code` only when the server sent one |

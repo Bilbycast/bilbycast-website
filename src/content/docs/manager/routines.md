@@ -90,7 +90,7 @@ The broadcast rationale: don't replay sponsor blocks at midnight just because th
 
 | Scenario | Behaviour |
 |---|---|
-| **Spring-forward** (e.g. `Australia/Sydney` 2:30 doesn't exist on the changeover day) | A `02:30 daily` rule fires once at 03:00 on the changeover day, then back to 02:30 on subsequent days. |
+| **Spring-forward** (e.g. `Australia/Sydney` 2:30 doesn't exist on the changeover day) | A `02:30 daily` rule fires once at 03:00 on the changeover day, then back to 02:30 on subsequent days. Managers up to v0.94.0 did not fire it that day. |
 | **Fall-back** (the local 02:30 happens twice on the changeover day) | A `02:30 daily` rule fires once at the *first* 02:30 occurrence; the second 02:30 wall clock is silently skipped. |
 
 Driven by `chrono-tz` and the `cron` crate, validated by unit tests on `Australia/Sydney` boundaries.

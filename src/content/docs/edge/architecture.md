@@ -190,7 +190,7 @@ is reachable only by setting `bandwidth_profile` explicitly on the flow.
   ▼
   ┌────────────────────────────────────────┐
   │  Layer 1: TLS (default on)              │
-  │  rustls + ring crypto                  │
+  │  rustls + aws-lc-rs crypto             │
   └────────────┬───────────────────────────┘
                ▼
   ┌────────────────────────────────────────┐

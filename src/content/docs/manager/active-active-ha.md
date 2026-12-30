@@ -49,7 +49,7 @@ Both instances:
 - Read and write to the same Postgres 18 cluster.
 - Heartbeat every few seconds to `manager_instances`; rows whose heartbeat lapses past a 15 s window are reaped.
 - Coordinate cross-instance work (node hub command fan-out, browser broadcast aggregation, license / cache invalidation, session cache invalidation) via Postgres LISTEN/NOTIFY (small payloads inline; large payloads spill via `cross_instance_rpc` then NOTIFY-the-row-id).
-- Coordinate one-at-a-time operations (DR backup, master-key rotation) via Postgres advisory locks (`pg_try_advisory_lock(42)` for backup; per-resource locks for routine schedule fires).
+- Run a DR backup one at a time through a Postgres advisory lock (`pg_try_advisory_lock(42)`), and claim each scheduled routine fire in its own row before running it. Master-key rotation takes no lock: stop every instance first.
 
 Edge nodes connect to whichever instance DNS sends them to. If the connected instance dies, the edge reconnects (via the same DNS name) and lands on the surviving instance — the surviving instance reads the edge's stored secret from Postgres and authenticates the reconnect transparently.
 

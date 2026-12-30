@@ -75,7 +75,7 @@ them has a built-in default; the values shown are conventions, not fallbacks.
 | UDP / RTP / ST 2110 / `rtp_audio` output | `dest_addr`, optional `bind_addr` | UDP | **Outbound** | `bind_addr` pins the source socket only; it defaults to `0.0.0.0:0` |
 | RIST output | `remote_addr`, optional `local_addr` | UDP | **Outbound** + return | Both ports must be even. The receiver's RTCP NACKs come **back** to `local_addr + 1`, so a stateful firewall must keep that flow open |
 | RTSP input | `rtsp_url` | TCP (`transport: "tcp"`, the default) or UDP | **Outbound** | The edge is the RTSP **client**. `transport: "udp"` additionally receives RTP on kernel-chosen ephemeral ports |
-| WHEP input, WHIP-client output, RTMP output | `whep_url` / `whip_url` / `dest_url` | TCP + UDP | **Outbound** | All dial out. RTMP conventionally lands on 1935 at the far end |
+| WHEP input, WHIP-client output, RTMP output | `whep_url` / `whip_url` / `dest_url` | TCP + UDP | **Outbound** | All dial out. An RTMP output goes to the port its URL names, else 1935 for `rtmp://` and 443 for `rtmps://` (1935 for both up to v0.119.0) |
 | WHEP-server output (media) | — | UDP | **Inbound** | Binds port `0` (`0.0.0.0:0`, or `public_ip:0` when `public_ip` is set) — **ephemeral, and there is no field to pin the port**. Not firewall-friendly; reach browser viewers through the relay's [viewer distribution](/relay/viewer-distribution/) instead |
 | HLS output, CMAF output | `ingest_url` | TCP | **Outbound** | Both are **push** outputs: artefacts are HTTP `PUT` to the ingest URL. The edge does not serve HLS or CMAF to pulling clients |
 | Bonded leg, `type: "udp"` | `bind` / `remote` | UDP | Both | `bind` is mandatory on a bonded **input** (the receive side) and optional on a bonded output |

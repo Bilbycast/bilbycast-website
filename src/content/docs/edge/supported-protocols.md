@@ -205,7 +205,7 @@ Optional audio and video codec paths ship as Cargo features. The default build e
 
 ### RTMP/RTMPS
 - **Direction:** Input (publish) and Output (publish)
-- **Transport:** TCP (RTMP) or TLS over TCP (RTMPS)
+- **Transport:** TCP (RTMP); TLS over TCP (RTMPS) on the output only
 - **Use case:** Delivering to Twitch, YouTube Live, Facebook Live; ingesting from OBS, Wirecast, ffmpeg
 - **Features:**
   - Native RTMP protocol implementation (handshake, chunking, AMF0)
@@ -220,7 +220,8 @@ Optional audio and video codec paths ship as Cargo features. The default build e
   - **Optional `video_encode` block:** H.264 targets emit classic FLV; HEVC targets emit Enhanced RTMP v2 extended VideoTagHeader (`hvc1` FourCC, hvcC assembled from the encoder's extradata). RTMP HEVC passthrough (no `video_encode`) also rides the E-RTMP path, with hvcC built from the demuxer's cached VPS/SPS/PPS.
   - **Decode order on a B-frame source (passthrough):** each FLV tag goes out at its picture's decode time (the PES DTS) with its composition time (PTS − DTS) — in the AVC tag's SI24 field, and for HEVC as an Enhanced-RTMP `CodedFrames` tag (a picture presenting at its decode time goes out as `CodedFramesX`), as OBS / x264 and FFmpeg publish. Up to and including v0.116.0 every picture was tagged at its PTS with composition time 0, so the tags stepped back at each reordered picture. A re-encode (`video_encode`) runs without B-frames and writes composition time 0.
 - **Limitations:**
-  - RTMPS (TLS) uses the `tls` feature (enabled by default).
+  - RTMPS uses the `tls` feature (enabled by default). The server's certificate must be valid for the URL's host and come from a public certificate authority; the port is 443 unless the URL names one. A server that takes plain RTMP, another edge's RTMP input included, needs an `rtmp://` URL.
+  - **Up to v0.119.0 an `rtmps://` output was not encrypted.** It opened a plain connection, on port 1935 by default. A server that takes RTMPS only refused it, and one that also takes plain RTMP on that port was sent the stream key and the media in clear. Replace a stream key that went out that way.
   - Single-program by spec — only one program can be published per output.
 
 ### HLS Egress

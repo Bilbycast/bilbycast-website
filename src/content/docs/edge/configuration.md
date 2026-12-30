@@ -1415,7 +1415,7 @@ Publishes to an RTMP/RTMPS server (e.g., Twitch, YouTube Live, Facebook Live). D
 | `type` | string | Yes | - | Must be `"rtmp"`. |
 | `id` | string | Yes | - | Unique output ID. Cannot be empty. |
 | `name` | string | Yes | - | Human-readable display name. |
-| `dest_url` | string | Yes | - | RTMP server URL. Must start with `rtmp://` or `rtmps://`. RTMPS requires the `tls` feature (enabled by default). |
+| `dest_url` | string | Yes | - | RTMP server URL. Must start with `rtmp://` (port 1935 unless it names one) or `rtmps://` (RTMP over TLS). After v0.119.0 `rtmps://` uses port 443 unless the URL names one, and the server needs a certificate valid for the URL's host from a public certificate authority. **Up to v0.119.0 an `rtmps://` output was not encrypted**: see [RTMP/RTMPS](/edge/supported-protocols/#rtmprtmps). |
 | `stream_key` | string | Yes | - | Stream key for authentication with the RTMP server. Cannot be empty. |
 | `reconnect_delay_secs` | integer | No | `5` | Seconds to wait before reconnecting after a failure. Must be > 0. |
 | `max_reconnect_attempts` | integer | No | `null` (unlimited) | Maximum reconnection attempts. When `null`, reconnects indefinitely. |

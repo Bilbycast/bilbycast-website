@@ -15,7 +15,7 @@ bilbycast-edge is a media transport gateway that bridges multiple protocols for 
 | **RIST** | Yes | Yes | VSF TR-06-1 Simple Profile — NACK-driven retransmit, 2022-7 bonding, optional `audio_encode` + `video_encode` on TS, optional output `delay` |
 | **RTP** | Yes | Yes | SMPTE 2022-1 FEC; unicast/multicast; DSCP QoS; optional `audio_encode` + `video_encode` on TS; optional output `delay` |
 | **UDP** | Yes | Yes | Raw MPEG-TS; unicast/multicast; SMPTE 302M audio mode; optional `audio_encode` + `video_encode` on TS; optional output `delay` |
-| **RTMP/RTMPS** | Yes | Yes | H.264 (FLV) and Enhanced-RTMP HEVC, AAC audio; publish to Twitch/YouTube/Facebook or ingest from OBS/ffmpeg; TLS; optional `audio_encode` + `video_encode` |
+| **RTMP/RTMPS** | Yes | Yes | H.264 (FLV) and Enhanced-RTMP HEVC, AAC audio; publish to Twitch/YouTube/Facebook (RTMP or RTMPS) or ingest from OBS/ffmpeg (RTMP); optional `audio_encode` + `video_encode` |
 | **RTSP** | Yes | — | Pull H.264/H.265 from IP cameras; TCP/UDP transport |
 | **HLS** | — | Yes | Segment-based egress; HEVC/HDR; MPTS filtering; optional `audio_encode` (AAC / HE-AAC v1/v2 / MP2 / AC-3) |
 | **CMAF / CMAF-LL** | — | Yes | Fragmented-MP4 push with parallel HLS + MPEG-DASH manifests, chunked-transfer low-latency mode, ClearKey CENC (`cenc` / `cbcs`), optional `audio_encode` + `video_encode` |

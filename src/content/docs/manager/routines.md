@@ -82,7 +82,7 @@ If a director needs to skip a single scheduled fire — say, a sponsor block sho
 
 ## Missed-fire policy
 
-If the manager is offline when a scheduled fire was due, anything older than **15 minutes** past its `next_fire_at` is **not replayed**. It's logged as `missed` in the activation history and emits a `routine_fire_missed` warning event. Fires within the 15-minute window do replay on the next tick.
+If the manager is offline when a scheduled fire was due, anything older than **15 minutes** past its `next_fire_at` is **not replayed**. The schedule's **Last** line reads `missed` and a `routine_fire_missed` warning event is raised; the activation history lists only runs. Fires within the 15-minute window do replay on the next tick.
 
 The broadcast rationale: don't replay sponsor blocks at midnight just because the server was off all afternoon. The 15-minute grace window covers expected ops events (HA failover, deploy window, brief outage) without forcing an operator to manually rebuild the queue.
 
@@ -97,7 +97,7 @@ Driven by `chrono-tz` and the `cron` crate, validated by unit tests on `Australi
 
 ## HA-safe scheduling
 
-In an [Active/Active HA pair](/manager/active-active-ha/) two manager instances see the same `routine_schedules` rows. The scheduler uses Postgres `pg_try_advisory_xact_lock(<schedule_id>)` per due row to claim a fire — the first instance wins, the second backs off cleanly. No leader election, no clock drift to manage, no double-fire risk.
+In an [Active/Active HA pair](/manager/active-active-ha/) two manager instances see the same `routine_schedules` rows. The first to reach a due fire claims it in the database before anything runs, and the other does nothing. No leader election is needed. An instance that stops in the middle of a run leaves it unfinished; it is not run again. Managers up to v0.94.0 could run a fire twice when the second instance scanned during the first one's run.
 
 ## Real-time events
 

@@ -24,7 +24,7 @@ A routine has one or more actions. Each action is one of:
 | `flow_start` | Start a flow on a target edge node. |
 | `flow_stop` | Stop a flow on a target edge node. |
 | `flow_restart` | Restart a flow on a target edge node. |
-| `activate_switcher_preset` | Run the same logic the [Switcher's](/manager/switcher/) Activate button does — including per-node Operate permission checks. |
+| `activate_switcher_preset` | Run the same logic the [Switcher's](/manager/switcher/) Activate button does. Every node the preset uses is checked, as below. |
 | `play_clip` | Play a recorded [Replay](/manager/replay/) clip back through a flow's active replay input. Target is `(node, flow, clip)`; cross-tenant clips are refused at both create time and fire time. |
 | `start_recording` | Arm continuous recording on a flow — the scheduled equivalent of the Start button on the `/replay` page. Useful for "record every Saturday match" compliance workflows. |
 | `stop_recording` | Disarm continuous recording on a flow. Companion to `start_recording` — schedule the stop a few hours after the show ends to bound disk consumption. |
@@ -108,14 +108,16 @@ Surfaced on the manager's Events page under category `routine`:
 | `routine_fire_partial` | warning | Some actions in a fire failed. `details.failed_actions[]` tells the operator which. |
 | `routine_fire_failed` | critical | Every action in a fire failed. Wakes the alarm panel. |
 | `routine_fire_missed` | warning | A fire was older than the 15-minute window and wasn't replayed. `details.lag_seconds`. |
+| `routine_node_out_of_reach` | warning | At manager start: a scheduled routine names a node its group may not operate, so those actions will not run. |
 
 Success fires don't emit a real-time event — they're visible in the activation history but they don't drown the alarm panel.
 
 ## Permissions
 
-- **Creating, editing, deleting** routines and schedules requires the **Admin** role in the owner group.
+- **Creating, editing, deleting** routines and schedules requires the **Admin** role in the owner group. Saving a routine, or a schedule that is enabled, also requires **Operate** on every node it acts on, both yours and the group's: the group must own the node or have it shared with Operate or Manage.
 - **Manually activating** a routine requires the **Operator** role plus per-node **Operate** permission for every action's target node.
-- Scheduled fires run as the **system actor** (`user_id = NULL`). Permission is verified at routine-creation time, not at fire time, so scheduled programming doesn't break because the morning operator went on leave.
+- Scheduled fires run as the **system actor** (`user_id = NULL`). They go by what the **group** may do when they fire, not by who wrote the routine, so scheduled programming doesn't break because the morning operator went on leave. If a node is no longer shared with the group for Operate, the actions on that node are not sent and the rest still run.
+- Managers up to v0.94.0 did not check this. After an upgrade, a schedule that acts on another group's node needs that node shared with Operate; a `routine_node_out_of_reach` warning names each one at start-up.
 
 ## Composes with Multi-tenant Groups
 

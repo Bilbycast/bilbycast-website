@@ -42,7 +42,7 @@ Each column moves through these states:
 | `failed` | Push failed; the manager has the error in `push_error` and will retry on the next reconnect |
 | `refused` | `managed_inputs` / `managed_outputs` only: the manager would not send the definition, because the node reports capabilities that would silently ignore one of its fields. See [Version-gated fields](#version-gated-fields) |
 
-There is no in-flight state — a push is `pending` until the node answers, then `pushed` or `failed`. When a node disconnects the manager resets that node's `managed_flows`, `managed_inputs`, `managed_outputs` and `flow_groups` rows from `pushed` back to `pending`, and its tunnel legs back to `pending` from whatever they held, so a reconnect always re-asserts the manager's view; `service_steps` rows are left where they are. `service_steps` also has a value of its own, `drifted`, written by the services reconciler when a step that was pushed no longer matches the node's config.
+There is no in-flight state — a push is `pending` until the node answers, then `pushed` or `failed`. When a node disconnects the manager resets its tunnel legs and `flow_groups` rows to `pending`, so they are sent again once it is back. `managed_flows`, `managed_inputs`, `managed_outputs` and `service_steps` rows are left where they are: the node keeps those in its own config file, and a `pushed` row is how the manager tells one that was removed on the node from one that was never delivered. Managers through v0.94.0 reset flows, inputs and outputs too, so one removed on the node while it was away came back. `service_steps` also has a value of its own, `drifted`, written by the services reconciler when a step that was pushed no longer matches the node's config.
 
 The UI shows these states as small badges next to each flow/tunnel so operators can see at a glance whether the manager's view matches reality.
 
@@ -52,7 +52,7 @@ When a node reconnects to the manager (after a network blip, restart, or first-e
 
 1. **Replay pending pushes** — every `managed_flows`, `managed_inputs` and `managed_outputs` row and every tunnel leg with `push_status = "pending"` or `"failed"` is re-pushed. Successes flip to `pushed`; persistent failures stay in `failed` and surface as an event. Flow groups are not part of this replay — the 30 s retry task re-pushes every `pending` or `failed` group instead.
 2. **Wait a settle delay** (~5 s) — gives the node time to apply the pushes and stabilise.
-3. **Fetch the node's actual config** — the manager calls `get_config` on the node. The response has infrastructure secrets stripped (see [Manager Protocol — secret boundaries](/edge/manager-protocol/#secret-boundaries)).
+3. **Fetch the node's actual config** — the manager calls `get_config` on the node. The response has infrastructure secrets stripped (see [Manager Protocol — secret boundaries](/edge/manager-protocol/#secret-boundaries)). A node that comes back without any of the inputs, outputs and flows it had is taken for a rebuilt one: the manager sends it everything it had, raises a Warning `config_sync` event, and reads the config again.
 4. **Compare against the database** — the manager diffs the returned config against its `managed_flows` and `tunnels` tables.
 5. **Detect and report drift** — anything in the database that isn't in the config (or vice versa) becomes a drift event.
 
@@ -100,7 +100,7 @@ A **drift** is anything the manager finds in the node's actual config that doesn
 | Category | Meaning |
 |---|---|
 | `extraneous` | Flow / tunnel exists on the node but not in the manager DB. Usually means an operator created it locally via REST or `config.json` edit |
-| `missing` | Flow / tunnel exists in the manager DB (with `push_status = "pushed"`) but isn't on the node. Usually means the node was rebuilt without restoring `config.json`, or someone deleted it locally |
+| `missing` | Flow / tunnel exists in the manager DB (with `push_status = "pushed"`) but isn't on the node. Usually means someone deleted it locally |
 | `mismatched` | Flow / tunnel exists on both sides but the field values differ |
 
 Drift is **logged but not automatically corrected**. Auto-correcting drift would mean the manager could silently overwrite an operator's local edits, which is the opposite of "node is the ground truth". Instead, drift events surface in the **Events** page and the operator decides whether to:
@@ -109,16 +109,17 @@ Drift is **logged but not automatically corrected**. Auto-correcting drift would
 - Ingest the local change into the manager DB (preserves it)
 - Delete the offending resource from one side or the other
 
-Two writes do happen, and both are worth knowing about. Neither rewrites the node from a drift finding, and neither ingests a node-side value into the manager's tables:
+Three things do happen, and all are worth knowing about:
 
-- **`missing` demotes the manager's own row.** A flow, input, output, tunnel leg or flow group the DB holds as `pushed` but which is absent from the node is written back to `failed` with `push_error = "… not found in node config during reconciliation"`. That demotion is exactly what arms the 5-minute ghost-cleanup countdown above, so a resource that stays missing eventually has its manager record deleted.
+- **A `missing` flow, input or output stays removed.** The manager deletes its own row and raises a Warning `config_sync` event naming it. Nothing is sent to the node. Managers through v0.94.0 marked the row `failed` instead, and the 30 s retry then created it on the node again and started it. The same goes for a raw configuration save and a configuration-history restore: what they take off the node is dropped from the manager's records as soon as the node has applied them. A flow the node never took stays queued.
+- **A `missing` tunnel leg or flow group is sent again.** Its row goes back to `failed` with `push_error = "… not found in node config during reconciliation"`, which the 30 s retry picks up. To remove one, delete it in the manager.
 - **`extraneous` tunnels can be torn down, if you opt in.** The `tunnel_orphan_auto_cleanup` setting **defaults to off**, and with it off an untracked tunnel found on a node is only an Info event. Turn it on and the same finding queues a `delete_tunnel` teardown against that edge, removing the orphaned half from its `config.json`.
 
 ## `config_sync` events
 
 Reconciliation activity is reported via `config_sync` operational events on the manager's events stream. There are no sub-kinds: every one of these events is filed under the single flat category `config_sync`, and the specific condition — ghost deleted, resource missing from the node, untracked tunnel found, tunnel edited locally — is carried in the free-text message. The Events page therefore filters on `category = config_sync` and nothing finer.
 
-Every `config_sync` event carries the affected `node_id`. Some also carry a resource id: flow-added and flow-removed drift and a failed group bundle set `flow_id`, and a stale audio-PID override sets `input_id`. Tunnel drift and every ghost-cleanup event carry none, and the `events` table has no `tunnel_id` column at all — so tunnel events cannot be narrowed to a single tunnel from the Events page.
+Every `config_sync` event carries the affected `node_id`. Some also carry a resource id: flow-added and flow-removed drift and a failed group bundle set `flow_id`, a stale audio-PID override sets `input_id`, and a flow, input or output found missing sets its own. Tunnel drift and every ghost-cleanup event carry none, and the `events` table has no `tunnel_id` column at all — so tunnel events cannot be narrowed to a single tunnel from the Events page.
 
 ## Operator workflow
 
@@ -136,6 +137,8 @@ In the failure cases:
 | Flow shows `failed` with an error message | Push reached the node but the node rejected it (validation error, conflict) — read the error and edit the flow |
 | Input or output shows `refused`, with a `config_sync` event reading "… was not sent to the node" | The node runs an edge too old for a field in it — upgrade the node (the definition then goes out by itself) or edit the field out |
 | Flow disappears, with a `config_sync` event reading "Ghost flow … deleted" | Manager auto-deleted a ghost; this is normal cleanup |
+| Flow disappears, with a `config_sync` event reading "… not found on node — it was removed there …" | Someone removed it on the node, or the node went back to an earlier configuration, as after a restored disk image. If it should be there, create it again or restore a configuration-history snapshot |
+| A `config_sync` event reads "Node came back without its inputs, outputs and flows …" | The node connected without anything it had, as after a rebuild, and the manager is refilling it. A node you emptied on purpose while it was disconnected is refilled too: delete in the manager what should be gone |
 | New flow appears, with a `config_sync` event reading "New flow … detected on node" | Someone created it directly on the node — decide whether to ingest or delete |
 
 ## Implementation references

@@ -704,7 +704,7 @@ Applies to the `rtp` and `udp` inputs above, to all five ST 2110 input types and
 
 **ASM (any-source) is the default.** Leaving `source_addr` unset issues a plain `IP_ADD_MEMBERSHIP` join: the host accepts traffic sent to the group from any sender, and a mis-configured second encoder on the same group is indistinguishable from the real one.
 
-**SSM (source-specific)** sets `source_addr` to the sender's **unicast** address and issues an `IP_ADD_SOURCE_MEMBERSHIP` join instead, so the kernel filters in the network stack. Validation rejects a `source_addr` when `bind_addr` is not multicast (there is no group to filter), a multicast `source_addr`, and an address-family mismatch between the two.
+**SSM (source-specific)** sets `source_addr` to the sender's **unicast** address and issues an `IP_ADD_SOURCE_MEMBERSHIP` join instead, so the kernel filters in the network stack. Validation rejects a `source_addr` when `bind_addr` is not multicast (there is no group to filter), a multicast `source_addr`, and an address-family mismatch between the two. Edges through v0.119.0 get an IPv4 SSM join wrong: the kernel refuses it and the input does not start.
 
 **How the receive socket binds.** On Linux the socket is bound to `<group>:<port>`, so two inputs on the same port subscribed to different groups each see only their own group's traffic. `SO_REUSEADDR` stays set, so several inputs may still deliberately share one `<group>:<port>`. If the group-address bind is refused the edge falls back to the wildcard `0.0.0.0:<port>` / `[::]:<port>` and logs a warning naming the group and "no same-port group isolation" — there is no event and no config surface for that fallback, so it is a log line to watch for. Non-Linux hosts always bind the wildcard and therefore have **no** same-port group isolation: every socket on that port sees every group any socket on the host has joined.
 
@@ -1956,6 +1956,7 @@ All outputs — and the thumbnail generator — accept an optional `program_numb
 - **`program_number` is per-output.** One flow can run three outputs in parallel — one forwarding full MPTS to an archive, one filtered to program 1, and another to program 2 — all sharing the same broadcast channel.
 - **`program_number = 0` is rejected** at config load and on manager commands. Program number 0 is reserved for the NIT in the MPEG-TS specification and never identifies a real program.
 - **Disappearing programs** (selected program not in the PAT, or a PAT version bump removes it): the output emits nothing until the program reappears. The filter automatically recovers on the next PAT that re-advertises the target.
+- **A PMT of any length is read.** A PMT can take two or more TS packets: a dozen streams with language, AC-3, teletext or subtitle descriptors are enough. The filter collects it whole before it decides which PIDs pass. Through v0.119.0 it read the first packet only, so an audio, subtitle or SCTE-35 stream listed past it was dropped, with no alarm, while the forwarded PMT still named it.
 - **SPTS inputs** are unaffected — there's only one program, so `program_number = 1` (or whatever it is) filters to the same stream that was already there.
 
 ### Example — 2-program MPTS fanning out to three destinations

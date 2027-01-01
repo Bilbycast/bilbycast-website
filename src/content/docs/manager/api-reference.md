@@ -432,7 +432,7 @@ Mutating endpoints require the Operator role and the usual CSRF + node-access ch
 
 | Method | Path                        | Description                        |
 |--------|-----------------------------|------------------------------------|
-| GET    | `/api/v1/events`            | List events (supports pagination). A platform event — one the manager raised about itself (ACME renewal, an instance's upgrade drain, an HA licence shutdown) — has `"node_id": null` and no group, and is listed to a SuperAdmin viewing all groups only |
+| GET    | `/api/v1/events`            | List events, latest occurrence first. For the next page send `before` and `before_id`, the `last_seen_at` and `id` of the last row (`created_at` in managers through v0.94.0). A platform event — one the manager raised about itself (ACME renewal, an instance's upgrade drain, an HA licence shutdown) — has `"node_id": null` and no group, and is listed to a SuperAdmin viewing all groups only |
 | POST   | `/api/v1/events/{id}/ack`   | Acknowledge an event: `Operate` on its node, or SuperAdmin for a platform event (`403` otherwise) |
 | GET    | `/api/v1/events/count`      | Get unacknowledged event count     |
 
